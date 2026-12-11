@@ -2,7 +2,7 @@ name: Build release archives
 
 on:
   push:
-    branches: ['release/v*']
+    branches: [dev]
     tags: ['v*']
   workflow_dispatch:
 

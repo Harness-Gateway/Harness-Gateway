@@ -68,13 +68,15 @@ provider accounts.
 1. Prepare the version in the gateway build identity, installer default, OpenAPI
    projection, examples, and release notes. Run the full Validate workflow and
    the [archive workflow](.github/workflows/release-archives.yml) on the candidate
-   commit. Push a branch such as `release/v0.1.15` to build archives before tagging.
+   commit. Push the candidate to `dev` to run both workflows before tagging.
+   Open a pull request from `dev` to `main` when the candidate is ready.
 2. On Linux, extract the candidate archive and verify its checksum. Start the
    extracted binary with the CI-tested CLIs and capture one authenticated
    streamed reply from each provider. Record the gateway commit, CLI versions,
    and selected models. This consumes account allowance. Keep the fixture and
    authenticated results separate.
-3. Tag exactly the qualified commit and wait for Validate, the CLI canary, and
+3. Merge the pull request after its checks pass. Tag the qualified commit from
+   `dev` once it is in `main`'s history. Wait for Validate, the CLI canary, and
    the archive matrix for that tag. Download `tested-release-assets` from the
    successful tag run. Create a draft release whose title equals the tag and
    attach those five archives and `SHA256SUMS`. Compare the staged downloads
