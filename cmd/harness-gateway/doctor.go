@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/harness-gateway/harness-gateway/internal/adapters/inbound/openai"
+	"github.com/harness-gateway/harness-gateway/internal/adapters/outbound/codex"
+	"github.com/harness-gateway/harness-gateway/internal/adapters/outbound/copilot"
 	"github.com/harness-gateway/harness-gateway/internal/buildinfo"
 	"github.com/spf13/pflag"
 )
@@ -39,7 +41,8 @@ func doctorCommand(parent context.Context, args []string, output io.Writer) erro
 	flags.StringVar(&options.codexPath, "codex-path", "codex", "Codex CLI executable")
 	flags.StringVar(&options.copilotPath, "copilot-path", "copilot", "Copilot CLI executable")
 	flags.DurationVarP(&options.timeout, "timeout", "t", 30*time.Second, "total diagnostic deadline (including an optional inference probe)")
-	var service bool
+	var service, protocol bool
+	flags.BoolVar(&protocol, "protocol", false, "also check each CLI protocol handshake without inference")
 	var probe string
 	flags.BoolVar(&service, "service", false, "inspect the managed Linux service's current invocation instead of foreground settings")
 	flags.StringVar(&probe, "probe", "", "also run one inference request using this model ID (uses account allowance)")
@@ -116,6 +119,18 @@ func doctorCommand(parent context.Context, args []string, output io.Writer) erro
 		version, err := queryHarnessVersionInDirectory(probeCtx, harness.name, harness.executable, directory)
 		stop()
 		checks = append(checks, doctorCheck{name: harness.name + " CLI", detail: version + "; " + harness.executable, err: err})
+		if protocol && err == nil {
+			ctx, stop := context.WithTimeout(ctx, 10*time.Second)
+			var handshakeErr error
+			switch harness.name {
+			case "codex":
+				handshakeErr = (&codex.Harness{Path: harness.executable, Directory: directory}).CheckProtocol(ctx)
+			case "copilot":
+				handshakeErr = (&copilot.Harness{Path: harness.executable, Directory: directory}).CheckProtocol(ctx)
+			}
+			stop()
+			checks = append(checks, doctorCheck{name: harness.name + " protocol", detail: "handshake completed", err: handshakeErr})
+		}
 		if service {
 			path, err := exec.LookPath(harness.name)
 			if err != nil || !sameExecutable(path, harness.executable) {
@@ -213,7 +228,11 @@ func doctorHTTPChecks(ctx context.Context, baseURL, probe string) []doctorCheck 
 		return checks
 	}
 	var models openai.ModelList
-	err = doctorRequest(ctx, client, http.MethodGet, baseURL+"/v1/models", nil, &models)
+	var modelHeaders http.Header
+	err = doctorRequest(ctx, client, http.MethodGet, baseURL+"/v1/models", nil, &models, &modelHeaders)
+	if degraded := modelHeaders.Get(openai.DegradedProvidersHeader); err == nil && degraded != "" {
+		err = fmt.Errorf("catalog unavailable for %s; check gateway logs", degraded)
+	}
 	if err == nil && (models.Object != "list" || len(models.Data) == 0) {
 		err = errors.New("model discovery returned no usable catalog")
 	}
@@ -240,7 +259,7 @@ func doctorHTTPChecks(ctx context.Context, baseURL, probe string) []doctorCheck 
 	return checks
 }
 
-func doctorRequest(ctx context.Context, client *http.Client, method, target string, body []byte, result any) error {
+func doctorRequest(ctx context.Context, client *http.Client, method, target string, body []byte, result any, headers ...*http.Header) error {
 	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -253,6 +272,9 @@ func doctorRequest(ctx context.Context, client *http.Client, method, target stri
 		return err
 	}
 	defer response.Body.Close()
+	for _, destination := range headers {
+		*destination = response.Header
+	}
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s returned HTTP %d; check gateway logs (request ID %s)", request.URL.Path, response.StatusCode, response.Header.Get("X-Request-ID"))
 	}

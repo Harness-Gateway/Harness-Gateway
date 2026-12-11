@@ -24,6 +24,9 @@ const maxRequestBytes = 1024 * 1024
 const maxResponseBytes = domain.MaxResponseBytes
 const responseWriteTimeout = 10 * time.Second
 
+// DegradedProvidersHeader names unavailable providers when discovery returns a partial catalog.
+const DegradedProvidersHeader = "X-Harness-Gateway-Degraded-Providers"
+
 // ErrShuttingDown distinguishes server termination from an HTTP disconnect.
 var ErrShuttingDown = errors.New("gateway is shutting down")
 
@@ -71,6 +74,20 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 	models, err := h.gateway.Models(ctx)
 	if contextErr := ctx.Err(); contextErr != nil {
 		err = contextErr
+	}
+	if err != nil && len(models) != 0 && ctx.Err() == nil {
+		var failed []string
+		if failures, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, failure := range failures.Unwrap() {
+				var provider *application.ModelDiscoveryError
+				if errors.As(failure, &provider) {
+					failed = append(failed, provider.Provider)
+				}
+			}
+		}
+		w.Header().Set(DegradedProvidersHeader, strings.Join(failed, ", "))
+		logger.Warn("model discovery degraded", "providers", failed, "error", err)
+		err = nil
 	}
 	if err != nil {
 		shuttingDown := errors.Is(context.Cause(ctx), ErrShuttingDown)

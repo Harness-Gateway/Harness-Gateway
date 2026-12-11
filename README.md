@@ -74,7 +74,10 @@ bash /tmp/harness-gateway-setup.sh
 
 Requirements: `codex` and `copilot` on `PATH`, already logged in. Go 1.27.3+ is
 needed for installation from source and development, not for a prebuilt binary.
-The integration has been exercised with Codex CLI 0.167.0 and Copilot CLI 1.0.105.
+Candidate CI uses Codex CLI 0.177.1 and Copilot CLI 1.0.124. This candidate
+requires a protocol-v4 Copilot CLI. If you are running the published v0.1.13
+with a protocol mismatch, install `@github/copilot@1.0.105` into a separate npm
+prefix and pass the full launcher path via `--copilot-path`.
 
 ```bash
 harness-gateway
@@ -140,18 +143,15 @@ The `--codex-model` and `--copilot-model` flags configure the short aliases only
 an explicit namespaced model ID overrides that default for its request. Discovery
 uses Codex's documented `model/list` with pagination and the Copilot SDK's
 `ListModels`. Hidden Codex models, models without text input, and explicitly
-disabled Copilot models are omitted. A listed model remains subject to account
-permissions and availability when inference runs. Discovery has a 20-second cap
-(or the configured timeout if shorter); a discovery failure returns an error.
-Successful model catalogs are cached in memory for 30 seconds after discovery
-completes. Concurrent cache misses share one refresh and one CLI capacity slot.
-Cold or expired refreshes share the configured concurrency limit with completions;
-when capacity is full, they return HTTP 429. Cache hits need no CLI capacity.
-Failed, partial, or abandoned refreshes are not cached, and expired results are
-not served after a refresh failure. Each caller can cancel independently; the
-last caller cancels the shared refresh and waits for its CLI cleanup. A refresh
-has its own 20-second deadline, even if new callers keep joining it. Responses
-use `Cache-Control: no-store` to prevent additional caching by HTTP clients.
+disabled Copilot models are omitted. Account permissions still determine whether
+inference is available. Successful catalogs are cached per provider for 30
+seconds. Concurrent requests share a refresh and one CLI capacity slot. The
+refresh is bounded to 20 seconds, divided across the enabled providers. A full
+gateway returns HTTP 429 for refreshes. When a provider fails, fresh models from
+healthy providers remain available and the response identifies the failed
+providers in `X-Harness-Gateway-Degraded-Providers`. If every provider fails,
+the gateway returns an error. Each caller can cancel independently, and the last
+caller waits for cleanup. Responses use `Cache-Control: no-store`.
 
 ```bash
 curl http://127.0.0.1:8789/v1/models
@@ -401,7 +401,10 @@ existing mixed kill policy allows graceful shutdown before forced cgroup cleanup
 It also checks the autostart target link, readable/raw dashboard and
 journal output, current-invocation URLs after restart, and log-follower cleanup.
 Unit generation, special-character paths, ownership protection, and rollback have
-local regressions. An actual host reboot and pre-login credential availability
+local regressions. Linux CI also exercises an installed v0.1.13 service, upgrade
+to the candidate, and rollback at the same executable path while checking
+running build identity, drop-in preservation, and buffered and streaming
+requests. An actual host reboot and pre-login credential availability
 require separate manual acceptance; CI does not reboot its runner.
 
 ## Interactive API
@@ -612,6 +615,15 @@ that every possible memory leak is absent. The distributed gateway gains no
 metrics/debug endpoint. Logs, CSV samples, and XML reports are retained in CI
 artifacts and when `--output-dir` is supplied locally.
 
+## Release candidate checks
+
+Run the **CLI compatibility canary** workflow against the exact release
+candidate before publishing and verify all three OS jobs. Tag validation also
+runs the same matrix. On an authenticated Linux or macOS host, run the installed
+candidate and use `harness-gateway doctor --protocol --probe codex` and
+`harness-gateway doctor --protocol --probe copilot` for live smoke checks.
+Windows authenticated inference still requires a separate host.
+
 ## Public release verification
 
 After publishing a stable tag, run the repository-owned verifier from the root:
@@ -652,7 +664,7 @@ prevent publication of a bad tag and never moves or rewrites a tag.
 
 | Feature | MVP behavior |
 | --- | --- |
-| `GET /v1/models` | Native IDs plus default aliases; successful results cached for 30 seconds; concurrent refreshes shared |
+| `GET /v1/models` | Native IDs plus default aliases; per-provider 30-second cache; shared refresh; healthy catalogs remain available when a peer fails |
 | `POST /v1/chat/completions` | Buffered JSON or SSE with `stream=true` |
 | Messages | `system`, `developer`, `user`, `assistant`; final message must be `user` |
 | Content | Strings or nonempty arrays of `{ "type": "text", "text": "..." }` |
@@ -898,7 +910,7 @@ and update procedure are recorded in
 
 Provider integration references:
 [Codex App Server](https://learn.chatgpt.com/docs/app-server),
-[Copilot Go SDK](https://github.com/github/copilot-sdk/tree/main/go),
+[Copilot Go SDK](https://github.com/microsoft/copilot-sdk/tree/main/go),
 [Spring AI OpenAI](https://docs.spring.io/spring-ai/reference/api/chat/openai-chat.html).
 
 ## License

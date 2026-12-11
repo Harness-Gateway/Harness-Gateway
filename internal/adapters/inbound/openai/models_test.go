@@ -99,3 +99,23 @@ func TestModelDiscoveryErrorClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestModelDiscoveryDegradedProvider(t *testing.T) {
+	gateway := application.New([]application.Backend{
+		{Model: application.Model{ID: "codex"}, Harness: catalogBackend{list: func(context.Context) ([]string, error) {
+			return []string{"native"}, nil
+		}}},
+		{Model: application.Model{ID: "copilot"}, Harness: catalogBackend{list: func(context.Context) ([]string, error) {
+			return nil, errors.New("private CLI detail")
+		}}},
+	}, 1)
+	handler := New(gateway, time.Second, nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, localRequest(http.MethodGet, "/v1/models", nil))
+	if response.Code != http.StatusOK || response.Header().Get("X-Harness-Gateway-Degraded-Providers") != "copilot" {
+		t.Fatalf("unexpected response: %d %v %s", response.Code, response.Header(), response.Body.String())
+	}
+	if body := response.Body.String(); !strings.Contains(body, "codex/native") || strings.Contains(body, "private CLI detail") {
+		t.Fatalf("unexpected models: %s", body)
+	}
+}

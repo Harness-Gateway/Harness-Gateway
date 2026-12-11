@@ -782,7 +782,15 @@
                 }
               }
             },
-            "description": "Configured aliases and currently available native model IDs. Discovery uses the local authenticated CLIs."
+            "description": "Configured aliases and currently available native model IDs. Discovery uses the local authenticated CLIs.",
+            "headers": {
+              "X-Harness-Gateway-Degraded-Providers": {
+                "description": "Comma-separated providers whose catalogs failed when other providers remained available.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "403": {
             "content": {

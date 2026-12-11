@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Support Copilot CLI protocol v4 using Microsoft Copilot SDK for Go v2.
+- Keep healthy providers discoverable when a peer’s model discovery fails.
+- Add optional per-CLI protocol diagnostics and run the latest-CLI canary on release tags.
+- Test real systemd service upgrades and rollbacks across the previous release and the candidate.
+- Benchmark mixed-provider load against installed gateways with optional Linux RSS sampling.
+
 ## v0.1.13 - 2026-11-09
 
 - Confirm macOS zombie-only groups across their bounded exit transition before

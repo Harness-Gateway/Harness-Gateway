@@ -70,6 +70,12 @@ func gatewayDocument(schemas node) node {
 		node{"id": "codex", "object": "model", "owned_by": "codex", "created": 0},
 		node{"id": "copilot", "object": "model", "owned_by": "copilot", "created": 0},
 	}}}}}
+	modelResponses["200"].(node)["headers"] = node{
+		"X-Harness-Gateway-Degraded-Providers": node{
+			"description": "Comma-separated providers whose catalogs failed when other providers remained available.",
+			"schema":      node{"type": "string"},
+		},
+	}
 	healthResponses := errorResponses("403", "405")
 	healthResponses["403"].(node)["description"] = "Non-loopback Host is forbidden."
 	healthResponses["200"] = node{"description": "The gateway is running.", "content": node{"application/json": node{"schema": ref("Health"), "example": node{"status": "ok"}}}}

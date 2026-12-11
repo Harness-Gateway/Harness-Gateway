@@ -406,14 +406,14 @@ func TestAllModelWaitersCancelAndRetry(t *testing.T) {
 	})
 }
 
-func TestPartialModelCatalogIsNotCached(t *testing.T) {
+func TestModelCatalogRetainsHealthyProvider(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var calls atomic.Int32
+		var calls, healthyCalls atomic.Int32
 		var fail atomic.Bool
 		fail.Store(true)
 		failure := errors.New("provider failed")
 		g := New([]Backend{
-			{Model: Model{ID: "a"}, Harness: modelSource(func(context.Context) ([]string, error) { return []string{"one"}, nil })},
+			{Model: Model{ID: "a"}, Harness: modelSource(func(context.Context) ([]string, error) { healthyCalls.Add(1); return []string{"one"}, nil })},
 			{Model: Model{ID: "b"}, Harness: modelSource(func(context.Context) ([]string, error) {
 				calls.Add(1)
 				if fail.Load() {
@@ -422,14 +422,34 @@ func TestPartialModelCatalogIsNotCached(t *testing.T) {
 				return []string{"two"}, nil
 			})},
 		}, 1)
-		if models, err := g.Models(t.Context()); !errors.Is(err, failure) || len(models) != 0 {
-			t.Fatalf("partial discovery was returned: %v %v", models, err)
+		if models, err := g.Models(t.Context()); !errors.Is(err, failure) || len(models) != 2 || models[1].ID != "a/one" {
+			t.Fatalf("healthy provider unavailable: %v %v", models, err)
 		}
 		fail.Store(false)
 		for range 2 {
-			if models, err := g.Models(t.Context()); err != nil || len(models) != 4 || calls.Load() != 2 {
-				t.Fatalf("partial catalog was cached or recovery not cached: %v %v", models, err)
+			if models, err := g.Models(t.Context()); err != nil || len(models) != 4 || calls.Load() != 2 || healthyCalls.Load() != 1 {
+				t.Fatalf("independent cache or recovery failed: %v %v", models, err)
 			}
+		}
+	})
+}
+
+func TestSlowProviderLeavesTimeForHealthyCatalog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := New([]Backend{
+			{Model: Model{ID: "a"}, Harness: modelSource(func(ctx context.Context) ([]string, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})},
+			{Model: Model{ID: "b"}, Harness: modelSource(func(context.Context) ([]string, error) {
+				return []string{"native"}, nil
+			})},
+		}, 1)
+		models, err := g.Models(t.Context())
+		var provider *ModelDiscoveryError
+		if len(models) != 2 || models[1].ID != "b/native" || !errors.As(err, &provider) ||
+			provider.Provider != "a" || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("slow provider blocked healthy catalog: %v %v", models, err)
 		}
 	})
 }

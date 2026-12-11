@@ -283,3 +283,19 @@ func TestDoctorVersionUsesSelectedDirectory(t *testing.T) {
 		t.Fatalf("diagnostic did not use the selected working directory: %v\n%s", err, &output)
 	}
 }
+
+func TestDoctorReportsDegradedCatalog(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			_, _ = io.WriteString(w, `{"status":"ok"}`)
+			return
+		}
+		w.Header().Set("X-Harness-Gateway-Degraded-Providers", "copilot")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"codex"}]}`)
+	}))
+	defer server.Close()
+	checks := doctorHTTPChecks(t.Context(), server.URL, "")
+	if len(checks) != 2 || checks[0].err != nil || checks[1].err == nil || !strings.Contains(checks[1].err.Error(), "copilot") {
+		t.Fatalf("unexpected diagnostics: %+v", checks)
+	}
+}

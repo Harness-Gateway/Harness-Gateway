@@ -169,3 +169,12 @@ func (h *Harness) Models(ctx context.Context) (ids []string, err error) {
 		seen[cursor] = true
 	}
 }
+
+// CheckProtocol initializes the CLI without creating a session or running inference.
+func (h *Harness) CheckProtocol(ctx context.Context) error {
+	_, stop, err := h.connect(ctx)
+	if err != nil {
+		return err
+	}
+	return stop()
+}
