@@ -3,6 +3,7 @@ package openai
 import (
 	"bytes"
 	_ "embed"
+	"html/template"
 	"net/http"
 	"time"
 
@@ -21,7 +22,22 @@ var scalarJS []byte
 //go:embed docs/assets/LICENSE.scalar
 var scalarLicense []byte
 
-func registerDocs(mux *http.ServeMux) {
+//go:embed playground/index.html
+var playgroundHTML string
+
+//go:embed playground/style.css
+var playgroundCSS []byte
+
+//go:embed playground/app.js
+var playgroundJS []byte
+
+var playgroundTemplate = template.Must(template.New("playground").Parse(playgroundHTML))
+
+func registerDocs(mux *http.ServeMux, aliases []string) {
+	var playground bytes.Buffer
+	if err := playgroundTemplate.Execute(&playground, aliases); err != nil {
+		panic(err)
+	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		if err := setWriteDeadline(w); err != nil {
 			return
@@ -33,6 +49,9 @@ func registerDocs(mux *http.ServeMux) {
 		contentType string
 		immutable   bool
 	}{
+		"/playground/style.css":         {playgroundCSS, "text/css; charset=utf-8", false},
+		"/playground/app.js":            {playgroundJS, "text/javascript; charset=utf-8", false},
+		"/playground":                   {playground.Bytes(), "text/html; charset=utf-8", false},
 		"/docs":                         {docsHTML, "text/html; charset=utf-8", false},
 		"/docs/":                        {docsHTML, "text/html; charset=utf-8", false},
 		"/docs/init.js":                 {docsInit, "text/javascript; charset=utf-8", false},

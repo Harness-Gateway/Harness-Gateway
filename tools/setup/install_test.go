@@ -94,7 +94,9 @@ func newInstallFixture(t *testing.T) installFixture {
 			relative = filepath.ToSlash(relative)
 			docsAsset := strings.HasPrefix(relative, "internal/adapters/inbound/openai/docs/") &&
 				(strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".html") || entry.Name() == "LICENSE.scalar")
-			if entry.Type().IsRegular() && (strings.HasSuffix(path, ".go") || relative == "api/openapi.json" || docsAsset) {
+			playgroundAsset := strings.HasPrefix(relative, "internal/adapters/inbound/openai/playground/") &&
+				(strings.HasSuffix(path, ".css") || strings.HasSuffix(path, ".html") || strings.HasSuffix(path, ".js"))
+			if entry.Type().IsRegular() && (strings.HasSuffix(path, ".go") || relative == "api/openapi.json" || docsAsset || playgroundAsset) {
 				return add(path)
 			}
 			return nil

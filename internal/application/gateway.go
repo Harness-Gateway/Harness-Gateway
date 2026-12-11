@@ -4,6 +4,8 @@ package application
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/harness-gateway/harness-gateway/internal/domain"
@@ -43,6 +45,11 @@ func New(backends []Backend, concurrency int) *Gateway {
 		g.backends[backend.Model.ID] = backend
 	}
 	return g
+}
+
+// Aliases returns configured model IDs without starting discovery.
+func (g *Gateway) Aliases() []string {
+	return slices.Sorted(maps.Keys(g.backends))
 }
 
 // Complete routes an admitted request to its backend. accepted runs after routing

@@ -88,7 +88,7 @@ func reportStartup(output *os.File, logger *slog.Logger, format string, status s
 	logger.Info("Harness-Gateway listening",
 		"version", buildinfo.Version, "build", buildinfo.Revision(), "repository", buildinfo.RepositoryURL,
 		"url", status.baseURL, "api", status.baseURL+"/v1", "docs", status.baseURL+"/docs",
-		"openapi", status.baseURL+"/openapi.json", "health", status.baseURL+"/health",
+		"playground", status.baseURL+"/playground", "openapi", status.baseURL+"/openapi.json", "health", status.baseURL+"/health",
 		"harnesses", strings.Join(harnesses, ","), "harness_versions", versions,
 		"harness_details", detailValue, "platform", runtime.GOOS+"/"+runtime.GOARCH, "directory", status.directory,
 		"concurrency", status.concurrency, "timeout", status.timeout)
@@ -127,7 +127,7 @@ func gatewayPanel(status startupStatus, details panelDetails, color bool, width 
 		fmt.Fprintln(&panel)
 	}
 	for _, link := range []struct{ label, suffix string }{
-		{"Gateway", ""}, {"API", "/v1"}, {"Docs", "/docs"}, {"OpenAPI", "/openapi.json"}, {"Health", "/health"},
+		{"Gateway", ""}, {"API", "/v1"}, {"Playground", "/playground"}, {"Docs", "/docs"}, {"OpenAPI", "/openapi.json"}, {"Health", "/health"},
 	} {
 		if status.baseURL != "" {
 			row(link.label, style(status.baseURL+link.suffix, "36"))

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -83,10 +85,70 @@ func TestDoctorFlagsAndOfflineHelp(t *testing.T) {
 			t.Fatal("empty offline help/version")
 		}
 	}
-	for _, args := range [][]string{{"--timeout=0"}, {"--probe="}, {"--service", "--listen=127.0.0.1:1234"}, {"--service", "--harnesses=codex"}, {"unexpected"}, {"--unknown"}} {
+	for _, args := range [][]string{{"--timeout=0"}, {"--probe="}, {"--format=yaml"}, {"--local", "--probe=codex"}, {"--local", "--service"}, {"--service", "--listen=127.0.0.1:1234"}, {"--service", "--harnesses=codex"}, {"unexpected"}, {"--unknown"}} {
 		if err := doctorCommand(t.Context(), args, io.Discard); err == nil {
 			t.Fatalf("accepted invalid options: %v", args)
 		}
+	}
+}
+
+func TestDoctorLocalAndJSONReports(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HARNESS_GATEWAY_VERSION_TEST", "ok")
+	for _, tt := range []struct {
+		name         string
+		flags        []string
+		failingCheck string
+	}{
+		{"missing", []string{"--local", "--codex-path", filepath.Join(t.TempDir(), "missing")}, "codex CLI"},
+		{"protocol", []string{"--local", "--codex-path", executable}, "codex protocol"},
+		{"listener", []string{"--listen", address, "--codex-path", executable}, "gateway health"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range []string{"text", "json"} {
+				args := append([]string{"--format", format, "--harnesses", "codex"}, tt.flags...)
+				var output bytes.Buffer
+				if err := doctorCommand(t.Context(), args, &output); err == nil {
+					t.Fatalf("unexpected success: %s", &output)
+				}
+				if tt.name != "listener" && strings.Contains(output.String(), "gateway health") {
+					t.Fatalf("local checks reported an HTTP check: %s", &output)
+				}
+				if format == "text" {
+					if !strings.Contains(output.String(), "FAIL  "+tt.failingCheck+":") {
+						t.Fatalf("missing failure: %s", &output)
+					}
+					continue
+				}
+				var report struct {
+					Passed bool
+					Checks []struct{ Name, Status, Message, Action string }
+				}
+				if err := json.Unmarshal(output.Bytes(), &report); err != nil || report.Passed {
+					t.Fatalf("invalid failed report: %v %s", err, &output)
+				}
+				found := false
+				for _, check := range report.Checks {
+					if check.Name == tt.failingCheck && check.Status == "FAIL" && check.Message != "" && check.Action != "" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing actionable failure: %s", &output)
+				}
+			}
+		})
 	}
 }
 

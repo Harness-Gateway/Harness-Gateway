@@ -133,8 +133,6 @@ jobs:
     timeout-minutes: 10
     env:
       HARNESS_GATEWAY_TEST_INSTALLED_CLIS: '1'
-      HARNESS_GATEWAY_TEST_CODEX_VERSION: '0.177.1'
-      HARNESS_GATEWAY_TEST_COPILOT_VERSION: '1.0.124'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -146,6 +144,9 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '26'
+      - name: Load tested CLI versions
+        shell: bash
+        run: cat .github/tested-cli-versions.env >> "$GITHUB_ENV"
       - name: Install pinned public CLI packages on Windows
         if: runner.os == 'Windows'
         shell: pwsh

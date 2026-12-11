@@ -138,7 +138,8 @@ func fakeServer(mode string) {
 			if input.Params["ephemeral"] != true || input.Params["sandbox"] != "read-only" || input.Params["approvalPolicy"] != "never" {
 				os.Exit(5)
 			}
-			if mode != "contract" && input.Params["developerInstructions"] != "Be brief" {
+			if mode != "contract" && input.Params["developerInstructions"] != "Be brief" &&
+				!(mode == "acceptance" && input.Params["developerInstructions"] == nil) {
 				os.Exit(6)
 			}
 			if mode == "contract" {
@@ -186,7 +187,8 @@ func fakeServer(mode string) {
 					mode = "catalog-error"
 				}
 			}
-			if mode == "catalog-error" {
+			_, degraded := os.Stat(os.Getenv("HARNESS_GATEWAY_CODEX_DEGRADED_CATALOG"))
+			if mode == "catalog-error" || (mode == "acceptance" && degraded == nil) {
 				write(map[string]any{"id": input.ID, "error": map[string]string{"message": "fixture catalog failure"}})
 				continue
 			}

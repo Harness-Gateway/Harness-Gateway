@@ -127,7 +127,7 @@ async function checks() {
   page = await context.newPage();
   page.on('pageerror', error => report.errors.push(error.message));
   page.on('console', message => {
-    if (message.type() === 'error' && !message.text().includes('400 (Bad Request)')) report.errors.push(message.text());
+    if (message.type() === 'error' && !/400 \(Bad Request\)|429 \(Too Many Requests\)/.test(message.text())) report.errors.push(message.text());
   });
   await page.goto(`${base}/`);
   assert.equal(page.url(), `${base}/docs`);
@@ -136,6 +136,71 @@ async function checks() {
   assert.equal(await page.getByRole('button', { name: /Ask AI/ }).count(), 0);
   await page.screenshot({ path: `${artifacts}/docs-desktop.png` });
   report.cases.push('UI renders with bundled assets, no cloud assistant, and off-origin requests blocked');
+
+  const before = report.requests.length;
+  await page.getByRole('link', {name: 'Open chat playground'}).click();
+  assert.equal(page.url(), `${base}/playground`);
+  assert.deepEqual(await page.locator('#model option').allTextContents(), ['codex', 'copilot']);
+  const prompt = page.getByLabel('Prompt');
+  const submit = page.getByRole('button', {name: 'Send prompt'});
+  const stop = page.getByRole('button', {name: 'Cancel', exact: true});
+  const reply = page.getByRole('region', {name: 'Streamed reply'});
+  const status = page.locator('#chat-status');
+  const waitStatus = text => until(async () => (await status.textContent()).includes(text), text);
+  await prompt.fill('Say hello');
+  await submit.press('Enter');
+  await waitStatus('Reply complete.');
+  assert.equal(await reply.textContent(), 'hello world');
+  assert.match(await page.locator('#first-text').textContent(), /\d+\.\d+ s/);
+  assert.match(await page.locator('#elapsed').textContent(), /\d+\.\d+ s/);
+  assert(!report.requests.slice(before).some(request => request.url === `${base}/v1/models`));
+  report.cases.push('playground alias streams without native discovery and displays timings');
+
+  for (const text of ['silent', 'hold']) {
+    await prompt.fill(text);
+    await submit.click();
+    await until(async () => (await liveCLIs()).length === 1, 'playground fixture started');
+    if (text === 'silent') {
+      assert.equal(await reply.textContent(), '');
+      assert.equal(await page.locator('#first-text').textContent(), '—');
+    } else {
+      await waitStatus('Streaming reply…');
+      assert.equal(await reply.textContent(), 'ready');
+      const other = await context.newPage();
+      try {
+        await other.goto(`${base}/playground`);
+        await other.getByLabel('Prompt').fill('Say hello');
+        const response = other.waitForResponse(r => r.url().endsWith('/v1/chat/completions'));
+        await other.getByRole('button', {name: 'Send prompt'}).click();
+        const rejected = await response;
+        assert.equal(rejected.status(), 429);
+        const id = rejected.headers()['x-request-id'];
+        assert(id);
+        await until(async () => (await other.locator('#chat-status').textContent()).includes(id), 'overload request ID visible');
+      } finally {
+        await other.close();
+      }
+    }
+    await stop.press('Enter');
+    await waitStatus('Reply canceled.');
+    assert.equal(await reply.textContent(), text === 'hold' ? 'ready' : '');
+    await until(async () => (await liveCLIs()).length === 0, 'canceled playground CLI reaped');
+  }
+  report.cases.push('playground cancels before and after text and shows overload request IDs');
+
+  await writeFile(`${runtime}/degraded-catalog`, '');
+  await page.getByRole('button', {name: 'Load native models'}).click();
+  await until(async () => (await page.locator('#catalog-status').textContent()).includes('unavailable for codex'), 'degraded discovery banner');
+  const options = await page.locator('#model option').allTextContents();
+  assert(options.includes('codex') && options.includes('copilot/native-one') && !options.includes('codex/native-one'));
+  assert.match(await page.locator('#catalog-status').textContent(), /Request ID/);
+  await rm(`${runtime}/degraded-catalog`);
+  await page.setViewportSize({width: 320, height: 800});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await page.screenshot({path: `${artifacts}/playground-mobile.png`});
+  report.cases.push('playground retains aliases and healthy native models on a narrow screen');
+  await page.setViewportSize({width: 1440, height: 1080});
+  await page.getByRole('link', {name: 'API reference'}).click();
 
   // A different localhost port is a different browser origin. A no-CORS Blob
   // POST needs no preflight and must still be rejected before starting a CLI.
@@ -313,6 +378,7 @@ try {
   ], { env: { ...process.env,
     HARNESS_GATEWAY_CODEX_TEST: 'acceptance', HARNESS_GATEWAY_COPILOT_TEST: 'acceptance',
     HARNESS_GATEWAY_ACCEPTANCE_PIDS: `${runtime}/pids`,
+    HARNESS_GATEWAY_CODEX_DEGRADED_CATALOG: `${runtime}/degraded-catalog`,
     HARNESS_GATEWAY_COPILOT_LOG: `${runtime}/copilot.log`,
     HARNESS_GATEWAY_COPILOT_PID: `${runtime}/copilot.pid`,
   } });

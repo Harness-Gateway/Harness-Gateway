@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat Playground · Harness-Gateway</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/playground/style.css">
+  <script defer src="/playground/app.js"></script>
+</head>
+<body>
+  <header>
+    <a href="/playground" aria-current="page">Harness-Gateway</a>
+    <nav aria-label="Gateway"><a href="/docs">API reference</a></nav>
+  </header>
+  <main>
+    <h1>Chat playground</h1>
+    <form id="chat">
+      <label for="model">Model</label>
+      <div class="model-row">
+        <select id="model" required>{{range .}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+        <button id="discover" type="button">Load native models</button>
+      </div>
+      <p id="catalog-status" role="status"></p>
+      <label for="prompt">Prompt</label>
+      <textarea id="prompt" rows="5" required></textarea>
+      <div class="actions">
+        <button id="send" type="submit">Send prompt</button>
+        <button id="cancel" type="button" disabled>Cancel</button>
+      </div>
+    </form>
+    <section aria-labelledby="reply-heading">
+      <h2 id="reply-heading">Reply</h2>
+      <dl>
+        <div><dt>Elapsed</dt><dd id="elapsed">—</dd></div>
+        <div><dt>First text</dt><dd id="first-text">—</dd></div>
+      </dl>
+      <p id="chat-status" role="status"></p>
+      <div id="reply" tabindex="0" role="region" aria-label="Streamed reply"></div>
+    </section>
+    <noscript>Enable JavaScript to send a prompt from this page.</noscript>
+  </main>
+</body>
+</html>

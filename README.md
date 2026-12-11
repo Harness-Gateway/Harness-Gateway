@@ -8,6 +8,47 @@ The gateway starts its own local CLI subprocesses, using the same OS user's
 existing login and environment. It does not attach to an interactive terminal
 session. No provider API key or gateway authentication is needed.
 
+## Quickstart
+
+Install a development build to try the playground and local diagnostics, then
+put Go's binary directory (`go env GOBIN`, or `go env GOPATH` with `/bin`
+appended) on your PATH.
+
+```bash
+GOPROXY=direct go install github.com/harness-gateway/harness-gateway/cmd/harness-gateway@dev
+```
+
+Install the CLI or CLIs you want to use. The [CI-tested versions](.github/tested-cli-versions.env)
+file lists the exact versions to use if you need to install or pin a launcher.
+Substitute those values for `VERSION` in `npm install -g @openai/codex@VERSION`
+or `npm install -g @github/copilot@VERSION`.
+
+| Use | Sign in as the user running the gateway | Start the gateway |
+| --- | --- | --- |
+| Codex only | Run `codex login` and finish sign-in | `harness-gateway --harnesses codex` |
+| Copilot only | Run `copilot`, enter `/login`, then exit after sign-in | `harness-gateway --harnesses copilot` |
+| Both | Sign in to both CLIs | `harness-gateway` |
+
+Open [the playground](http://127.0.0.1:8789/playground), select the `codex` or
+`copilot` alias, enter **Say hello**, and choose **Send prompt**. The reply
+streams as it arrives. Choose **Load native models** whenever you want to select a
+specific model from your account. You can also stream in a second terminal
+(replace `codex` with `copilot` for Copilot).
+
+```bash
+curl --fail-with-body -N http://127.0.0.1:8789/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"codex","messages":[{"role":"user","content":"Say hello"}],"stream":true}'
+```
+
+| If you see | Try |
+| --- | --- |
+| CLI executable missing | Install it, add it to PATH, or pass its full path with `--codex-path` or `--copilot-path`. With one CLI installed, start only that harness. |
+| Copilot protocol mismatch | Run `harness-gateway doctor --local --harnesses copilot`. Install the CI-tested Copilot version and restart the gateway. This development build expects protocol v4. |
+| Model unavailable | Check that the alias is enabled, verify CLI sign-in and model access, and try another model from **Load native models**. If an alias has an explicit default, update its `--codex-model` or `--copilot-model` setting and restart. |
+| Port already in use | Start with `--listen 127.0.0.1:8790` and use the playground URL printed at startup. |
+
+See the [Codex sign-in reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-login)
+and the [Copilot sign-in guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli).
+
 ## Install
 
 Use Go 1.27.3+ and the module package path, without `https://`:
@@ -72,10 +113,9 @@ bash /tmp/harness-gateway-setup.sh
 
 ## Run
 
-Requirements: `codex` and `copilot` on `PATH`, already logged in. Go 1.27.3+ is
-needed for installation from source and development, not for a prebuilt binary.
-CI tests Codex CLI 0.177.1 and Copilot CLI 1.0.124. Harness-Gateway v0.1.14
-requires a protocol-v4 Copilot CLI. If you are running v0.1.13
+Enable at least one signed-in CLI. The default configuration enables both.
+Go 1.27.3+ is needed for source installation and development. Prebuilt binaries
+run independently of Go. Harness-Gateway v0.1.14 requires a protocol-v4 Copilot CLI. If you are running v0.1.13
 with a protocol mismatch, install `@github/copilot@1.0.105` into a separate npm
 prefix and pass the full launcher path via `--copilot-path`.
 
@@ -234,7 +274,14 @@ Use the diagnostic command against a running gateway:
 harness-gateway doctor
 harness-gateway doctor --listen 127.0.0.1:8090 --harnesses codex
 harness-gateway doctor --service
+harness-gateway doctor --local --harnesses copilot --format=json
 ```
+
+`--local` checks configured executables, versions, and CLI protocol handshakes
+without a running gateway. `--format=json` emits one report with a `passed`
+boolean and a `checks` array with name, status, message, and an action for
+failures. Text remains the default. Both report formats return a nonzero exit
+status when a check fails.
 
 The foreground mode checks the inspecting executable's build identity, local
 configuration and CLI versions in the selected working directory, then the
