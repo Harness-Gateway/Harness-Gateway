@@ -223,12 +223,17 @@ func TestInstalledBenchmarkRetainsMixedLoadAndOverload(t *testing.T) {
 	}
 	var summary struct {
 		Providers []group
-		TPS       float64 `json:"observed_output_tokens_per_wall_second"`
+		TPS       *float64 `json:"observed_output_tokens_per_wall_second"`
+		Elapsed   float64  `json:"measured_batch_seconds"`
 	}
 	if err := json.Unmarshal(data, &summary); err != nil {
 		t.Fatal(err)
 	}
-	if len(summary.Providers) != 2 || summary.Providers[0].OutputTokens != 6 || summary.Providers[1].Busy != 2 || summary.TPS <= 0 {
+	if len(summary.Providers) != 2 || summary.Providers[0].OutputTokens != 6 || summary.Providers[1].Busy != 2 {
 		t.Fatalf("unexpected summary: %s", data)
+	}
+	if summary.Elapsed == 0 && summary.TPS != nil ||
+		summary.Elapsed > 0 && (summary.TPS == nil || *summary.TPS <= 0) {
+		t.Fatalf("unexpected TPS for measured batch duration: %s", data)
 	}
 }
