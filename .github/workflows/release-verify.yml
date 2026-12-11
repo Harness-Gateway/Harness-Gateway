@@ -49,6 +49,20 @@ jobs:
           ref: ${{ env.RELEASE_VERSION }}
           path: release-source
           persist-credentials: false
+      - name: Download and verify published archives
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verifier=release-source/tools/release-archives.py
+          if [[ -f "$verifier" ]]; then
+            archive_dir="$RUNNER_TEMP/public-release-assets"
+            gh release download "$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" \
+              --pattern "harness-gateway_${RELEASE_VERSION}_*" --pattern SHA256SUMS --dir "$archive_dir"
+            python3 "$verifier" verify "$archive_dir" --version "$RELEASE_VERSION"
+            cp "$archive_dir/SHA256SUMS" "$RUNNER_TEMP/public-release-checksums.txt"
+          fi
       - uses: actions/setup-go@v7.0.0
         with:
           go-version: '1.27.x'
@@ -83,6 +97,7 @@ jobs:
           path: |
             ${{ runner.temp }}/public-release.json
             ${{ runner.temp }}/public-release.log
+            ${{ runner.temp }}/public-release-checksums.txt
             ${{ runner.temp }}/release-verification/**/*.json
             ${{ runner.temp }}/release-verification/**/*.log
             examples/spring-ai/target/public-release-logs/

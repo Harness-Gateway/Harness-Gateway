@@ -1,0 +1,78 @@
+name: Build release archives
+
+on:
+  push:
+    branches: ['release/v*']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-archives-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    name: Archive ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-amd64, os: ubuntu-24.04}
+          - {platform: linux-arm64, os: ubuntu-24.04-arm}
+          - {platform: darwin-amd64, os: macos-15-intel}
+          - {platform: darwin-arm64, os: macos-15}
+          - {platform: windows-amd64, os: windows-2025}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Build, extract, and test the native archive
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args=(--version "$GITHUB_REF_NAME"); fi
+          python tools/release-archives.py pack "$RUNNER_TEMP/release-archive" "${args[@]}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-archive-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release-archive/
+          if-no-files-found: error
+          retention-days: 30
+
+  manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: archive
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-archive-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-assets
+      - name: Check the target matrix and calculate SHA-256
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args=(--version "$GITHUB_REF_NAME"); fi
+          python3 tools/release-archives.py manifest "$RUNNER_TEMP/release-assets" "${args[@]}"
+          python3 tools/release-archives.py verify "$RUNNER_TEMP/release-assets" "${args[@]}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: tested-release-assets
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+          retention-days: 30

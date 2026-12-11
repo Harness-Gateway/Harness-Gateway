@@ -72,9 +72,21 @@ func registerAPI(mux *http.ServeMux, method, path string, handler http.HandlerFu
 	})
 }
 
+const CatalogStateHeader = "X-Harness-Gateway-Catalog-State"
+
 func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 	observed := w.(*observedResponse)
 	logger := h.logger.With("request_id", observed.id)
+	if r.URL.Query().Get("discovery") == "cache" {
+		models, states := h.gateway.CachedModels()
+		values := make([]string, 0, len(states))
+		for _, state := range states {
+			values = append(values, state.Provider+"="+state.State)
+		}
+		w.Header().Set(CatalogStateHeader, strings.Join(values, ", "))
+		writeModels(w, models)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), min(h.timeout, application.ModelDiscoveryTimeout))
 	defer cancel()
 	models, err := h.gateway.Models(ctx)
@@ -117,6 +129,10 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, message, "server_error", code, nil)
 		return
 	}
+	writeModels(w, models)
+}
+
+func writeModels(w http.ResponseWriter, models []application.Model) {
 	response := ModelList{Object: "list", Data: []Model{}}
 	for _, model := range models {
 		response.Data = append(response.Data, Model{Id: model.ID, Object: "model", OwnedBy: model.Provider})

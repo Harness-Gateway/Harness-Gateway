@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.15
+
+- Add opt-in auto selection for installed harnesses and pin the resulting configuration in user services.
+- Add a cache-only model catalog and show its results on playground startup without taking CLI capacity.
+- Add a Python SDK example with fixture acceptance for streaming, errors, and cancellation.
+- Build and verify checksummed native archives for Linux, macOS, and Windows.
+
 ## v0.1.14 - 2026-12-11
 
 - Support Copilot CLI protocol v4 using Microsoft Copilot SDK for Go v2.

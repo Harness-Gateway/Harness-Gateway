@@ -109,7 +109,7 @@ exec "$target-real" "$@"
 		return strings.TrimSpace(string(output))
 	}
 	ctl := func(args ...string) string { return command("systemctl", append([]string{"--user"}, args...)...) }
-	installArgs := []string{"service", "install", "--listen=127.0.0.1:0",
+	installArgs := []string{"service", "install", "--listen=127.0.0.1:0", "--harnesses=auto",
 		"--codex-path=" + paths["codex"], "--copilot-path=" + paths["copilot"]}
 	workspace := filepath.Join(runtimeDirectory, "work")
 	if explicitDirectory {
@@ -117,6 +117,13 @@ exec "$target-real" "$@"
 		workspace = directory
 	}
 	command(paths["gateway"], installArgs...)
+	configured, err := os.ReadFile(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(configured), `"--harnesses" "codex,copilot"`) {
+		t.Fatalf("auto selection was not pinned in ExecStart:\n%s", configured)
+	}
 	if _, err := os.Stat(runtimeDirectory); !os.IsNotExist(err) {
 		t.Fatalf("installation created runtime state before service start: %v", err)
 	}

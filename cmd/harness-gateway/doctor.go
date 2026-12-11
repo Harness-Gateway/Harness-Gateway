@@ -36,7 +36,7 @@ func doctorCommand(parent context.Context, args []string, output io.Writer) erro
 	flags.BoolVarP(&options.help, "help", "h", false, "show this help")
 	flags.BoolVarP(&options.version, "version", "v", false, "print version and build identity")
 	flags.StringVarP(&options.address, "listen", "l", "127.0.0.1:8789", "running gateway's loopback listen address")
-	flags.StringVarP(&options.harnesses, "harnesses", "H", "codex,copilot", "comma-separated enabled harnesses")
+	flags.StringVarP(&options.harnesses, "harnesses", "H", "codex,copilot", "comma-separated enabled harnesses, or auto")
 	flags.StringVarP(&options.directory, "directory", "d", ".", "CLI working directory")
 	flags.StringVar(&options.codexPath, "codex-path", "codex", "Codex CLI executable")
 	flags.StringVar(&options.copilotPath, "copilot-path", "copilot", "Copilot CLI executable")
@@ -114,7 +114,12 @@ func doctorCommand(parent context.Context, args []string, output io.Writer) erro
 		directory = resolved
 		checks = append(checks, doctorCheck{name: "configuration", detail: directory, err: err, action: "Check --directory, --harnesses, and the CLI paths."})
 		harnesses = configured
-		if err != nil {
+		if err == nil {
+			for _, name := range skippedHarnesses(options.harnesses, harnesses) {
+				checks = append(checks, doctorCheck{name: name + " CLI", detail: "skipped by auto selection; executable not found", info: true})
+			}
+		}
+		if err != nil && strings.TrimSpace(options.harnesses) != "auto" {
 			// Startup remains fail-fast. Diagnostics can still resolve and query
 			// independent enabled CLIs after one executable lookup fails.
 			seen := map[string]bool{}

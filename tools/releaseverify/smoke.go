@@ -21,22 +21,44 @@ import (
 var listeningURL = regexp.MustCompile(`"url":"(http://127\.0\.0\.1:[0-9]+)"`)
 var scalarAsset = regexp.MustCompile(`src="(/docs/assets/scalar-[a-zA-Z0-9.\-]+\.js)"`)
 
-func smoke(ctx context.Context, root, binary, version string, fixtures map[string]string) (checks int, runErr error) {
+func smoke(ctx context.Context, root, binary, version string, fixtures map[string]string) (int, error) {
+	var checks int
+	err := withFixtureGateway(ctx, root, binary, "codex,copilot", fixtures, func(ctx context.Context, base string) error {
+		var err error
+		checks, err = smokeHTTP(ctx, base, version)
+		return err
+	})
+	return checks, err
+}
+
+func withFixtureGateway(ctx context.Context, root, binary, harnesses string, fixtures map[string]string, verify func(context.Context, string) error) (runErr error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	log, err := os.Create(filepath.Join(root, filepath.Base(filepath.Dir(binary))+".log"))
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(binary, "--listen", "127.0.0.1:0", "--log-format", "json", "--codex-path", fixtures["codex"], "--copilot-path", fixtures["copilot"], "--directory", root)
+	args := []string{"--listen", "127.0.0.1:0", "--log-format", "json", "--directory", root, "--concurrency", "1", "--harnesses", harnesses}
+	for _, name := range []string{"codex", "copilot"} {
+		if path, ok := fixtures[name]; ok {
+			args = append(args, "--"+name+"-path", path)
+		}
+	}
+	cmd := exec.Command(binary, args...)
+
 	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = root, log, log, 2*time.Second
-	cmd.Env = append(os.Environ(), "HARNESS_GATEWAY_CODEX_TEST=acceptance", "HARNESS_GATEWAY_COPILOT_TEST=acceptance",
+	environment := os.Environ()
+	if harnesses == "auto" {
+		// Isolate automatic discovery from CLI packages installed on the runner.
+		environment = append(environment, "PATH="+root)
+	}
+	cmd.Env = append(environment, "HARNESS_GATEWAY_CODEX_TEST=acceptance", "HARNESS_GATEWAY_COPILOT_TEST=acceptance",
 		"HARNESS_GATEWAY_COPILOT_PID="+filepath.Join(root, "copilot-pid"),
 		"HARNESS_GATEWAY_COPILOT_LOG="+filepath.Join(root, "copilot-methods.log"))
 	child, err := process.Start(cmd)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	stop := child.Stop
 	defer func() { runErr = errors.Join(runErr, stop()) }()
@@ -82,19 +104,19 @@ func smoke(ctx context.Context, root, binary, version string, fixtures map[strin
 	for {
 		select {
 		case <-done:
-			return 0, fmt.Errorf("smoke gateway exited before readiness: %v", waitErr)
+			return fmt.Errorf("smoke gateway exited before readiness: %v", waitErr)
 		case <-ready.Done():
-			return 0, fmt.Errorf("smoke gateway startup: %w", ready.Err())
+			return fmt.Errorf("smoke gateway startup: %w", ready.Err())
 		case <-ticker.C:
 			data, err := os.ReadFile(log.Name())
 			if err != nil {
-				return 0, err
+				return err
 			}
 			match := listeningURL.FindSubmatch(data)
 			if len(match) == 0 {
 				continue
 			}
-			return smokeHTTP(ctx, string(match[1]), version)
+			return verify(ctx, string(match[1]))
 		}
 	}
 }
@@ -304,4 +326,42 @@ func checkStream(data []byte, model string) error {
 		return errors.New("incomplete SSE response")
 	}
 	return nil
+}
+
+func smokeSingleProvider(ctx context.Context, base, model string) error {
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models?discovery=cache", nil)
+	if err != nil {
+		return err
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	var models struct{ Data []struct{ ID string } }
+	decodeErr := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&models)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || decodeErr != nil || len(models.Data) != 1 || models.Data[0].ID != model {
+		return fmt.Errorf("auto selection did not expose only %s: HTTP %d, models=%+v, error=%v", model, response.StatusCode, models, decodeErr)
+	}
+	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"normal"}],"stream":true}`, model)
+	req, err = http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err = client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("auto %s completion returned HTTP %d", model, response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	return checkStream(data, model)
 }

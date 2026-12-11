@@ -37,6 +37,7 @@ func TestShortAndLongOptionsAreEquivalent(t *testing.T) {
 		logFormat: "text",
 		timeout:   45 * time.Second, concurrency: 4, version: true,
 		codexPath: "missing-codex", copilotPath: "missing-copilot",
+		codexPathSet: true, copilotPathSet: true,
 		codexModel: "test-codex-model", copilotModel: "test-copilot-model",
 	}
 	for name, args := range map[string][]string{

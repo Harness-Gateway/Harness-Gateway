@@ -88,6 +88,14 @@ func serviceCommand(ctx context.Context, args []string, output io.Writer) error 
 	if err != nil {
 		return err
 	}
+	skipped := skippedHarnesses(options.harnesses, harnesses)
+	if strings.TrimSpace(options.harnesses) == "auto" {
+		var selected []string
+		for _, harness := range harnesses {
+			selected = append(selected, harness.name)
+		}
+		options.harnesses = strings.Join(selected, ",")
+	}
 	unit, err := renderService(executable, directory, os.Getenv("PATH"), options, harnesses)
 	if err != nil {
 		return err
@@ -99,6 +107,11 @@ func serviceCommand(ctx context.Context, args []string, output io.Writer) error 
 	path, err := userServicePath()
 	if err != nil {
 		return err
+	}
+	for _, name := range skipped {
+		if _, err := fmt.Fprintf(output, "%s CLI skipped by auto selection; executable not found\n", name); err != nil {
+			return err
+		}
 	}
 	return installService(ctx, path, unit, output)
 }

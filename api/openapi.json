@@ -450,7 +450,7 @@
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
     },
     "title": "Harness-Gateway",
-    "version": "0.1.14",
+    "version": "0.1.15",
     "x-upstream-sha256": "0e4dc3d7f52cc7d7c41940587b5ae23c0e3173bd4b4384f9d673ee90185ebafb",
     "x-upstream-source": "https://raw.githubusercontent.com/openai/openai-openapi/85a23866c06a29098083ebb11d5ec70438305def/openapi.json"
   },
@@ -756,6 +756,21 @@
     "/v1/models": {
       "get": {
         "operationId": "listModels",
+        "parameters": [
+          {
+            "description": "Use native for normal discovery or cache to list aliases and recent snapshots without starting a CLI.",
+            "in": "query",
+            "name": "discovery",
+            "schema": {
+              "default": "native",
+              "enum": [
+                "native",
+                "cache"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -782,8 +797,14 @@
                 }
               }
             },
-            "description": "Configured aliases and currently available native model IDs. Discovery uses the local authenticated CLIs.",
+            "description": "Configured aliases and native model IDs. Use discovery=cache to read a snapshot without starting CLIs.",
             "headers": {
+              "X-Harness-Gateway-Catalog-State": {
+                "description": "Present for discovery=cache. Sorted comma-separated provider=state entries, with state fresh, stale, or unavailable.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "X-Harness-Gateway-Degraded-Providers": {
                 "description": "Comma-separated providers whose catalogs failed when other providers remained available.",
                 "schema": {

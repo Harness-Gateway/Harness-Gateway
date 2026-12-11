@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/harness-gateway/harness-gateway/internal/application"
+	"github.com/harness-gateway/harness-gateway/internal/domain"
 )
 
 func TestModelDiscoveryErrorClassification(t *testing.T) {
@@ -117,5 +118,44 @@ func TestModelDiscoveryDegradedProvider(t *testing.T) {
 	}
 	if body := response.Body.String(); !strings.Contains(body, "codex/native") || strings.Contains(body, "private CLI detail") {
 		t.Fatalf("unexpected models: %s", body)
+	}
+}
+
+func TestCacheOnlyModelsWhileCompletionUsesLastSlot(t *testing.T) {
+	backend := catalogBackend{list: func(context.Context) ([]string, error) {
+		t.Error("cache-only request started model discovery")
+		return nil, nil
+	}}
+	gateway := application.New([]application.Backend{{
+		Model: application.Model{ID: "codex", Provider: "codex"}, Harness: backend,
+	}}, 1)
+	handler := New(gateway, time.Second, nil)
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := gateway.Complete(t.Context(), "codex", domain.Request{}, nil, func() error {
+			close(started)
+			<-release
+			return context.Canceled
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("unexpected completion error: %v", err)
+		}
+	}()
+	defer func() { close(release); <-done }()
+	<-started
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, localRequest(method, "/v1/models?discovery=cache", nil))
+		if w.Code != http.StatusOK || w.Header().Get(CatalogStateHeader) != "codex=unavailable" ||
+			w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: wrong cache-only response: %d %v", method, w.Code, w.Header())
+		}
+		if method == http.MethodGet {
+			var models ModelList
+			if err := json.Unmarshal(w.Body.Bytes(), &models); err != nil || len(models.Data) != 1 || models.Data[0].Id != "codex" {
+				t.Fatalf("wrong cache-only catalog: %s (%v)", w.Body, err)
+			}
+		}
 	}
 }

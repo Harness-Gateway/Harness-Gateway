@@ -66,11 +66,15 @@ func gatewayDocument(schemas node) node {
 		},
 	}
 	modelResponses := errorResponses("403", "405", "429", "502", "503", "504")
-	modelResponses["200"] = node{"description": "Configured aliases and currently available native model IDs. Discovery uses the local authenticated CLIs.", "content": node{"application/json": node{"schema": ref("ModelList"), "example": node{"object": "list", "data": []any{
+	modelResponses["200"] = node{"description": "Configured aliases and native model IDs. Use discovery=cache to read a snapshot without starting CLIs.", "content": node{"application/json": node{"schema": ref("ModelList"), "example": node{"object": "list", "data": []any{
 		node{"id": "codex", "object": "model", "owned_by": "codex", "created": 0},
 		node{"id": "copilot", "object": "model", "owned_by": "copilot", "created": 0},
 	}}}}}
 	modelResponses["200"].(node)["headers"] = node{
+		"X-Harness-Gateway-Catalog-State": node{
+			"description": "Present for discovery=cache. Sorted comma-separated provider=state entries, with state fresh, stale, or unavailable.",
+			"schema":      node{"type": "string"},
+		},
 		"X-Harness-Gateway-Degraded-Providers": node{
 			"description": "Comma-separated providers whose catalogs failed when other providers remained available.",
 			"schema":      node{"type": "string"},
@@ -95,7 +99,12 @@ func gatewayDocument(schemas node) node {
 				"description": "Checks gateway liveness. This does not start a CLI or verify upstream authentication.",
 				"responses":   healthResponses,
 			}},
-			"/v1/models": node{"get": node{"operationId": "listModels", "summary": "Discover available models", "tags": []any{"Models"}, "responses": modelResponses}},
+			"/v1/models": node{"get": node{"operationId": "listModels", "summary": "Discover available models", "tags": []any{"Models"},
+				"parameters": []any{node{
+					"name": "discovery", "in": "query",
+					"description": "Use native for normal discovery or cache to list aliases and recent snapshots without starting a CLI.",
+					"schema":      node{"type": "string", "enum": []any{"native", "cache"}, "default": "native"},
+				}}, "responses": modelResponses}},
 			"/v1/chat/completions": node{"post": node{
 				"operationId": "createChatCompletion", "summary": "Create a chat completion", "tags": []any{"Chat"},
 				"description": "Send text to a local CLI. Choose an example for codex or copilot; set stream=true for incremental output. Model aliases use CLI defaults. Native model IDs come from GET /v1/models. Requests share the configured concurrency limit with model discovery.",

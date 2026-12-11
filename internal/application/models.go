@@ -14,7 +14,10 @@ import (
 	"github.com/harness-gateway/harness-gateway/internal/domain"
 )
 
-const modelCacheTTL = 30 * time.Second
+const (
+	modelCacheTTL    = 30 * time.Second
+	modelSnapshotTTL = 5 * time.Minute
+)
 
 // ModelDiscoveryTimeout bounds a shared refresh independently of its callers.
 const ModelDiscoveryTimeout = 20 * time.Second
@@ -50,6 +53,40 @@ type modelRefresh struct {
 	waiters map[*modelWaiter]struct{}
 	models  []Model
 	err     error
+}
+
+// CatalogState describes the age of a provider's last successful catalog.
+type CatalogState struct {
+	Provider string
+	State    string
+}
+
+// CachedModels returns aliases and bounded snapshots without starting or waiting
+// for discovery. A failed refresh leaves the previous successful snapshot intact.
+func (g *Gateway) CachedModels() ([]Model, []CatalogState) {
+	g.catalog.mu.Lock()
+	defer g.catalog.mu.Unlock()
+	now := time.Now()
+	models := make([]Model, 0, len(g.backends))
+	states := make([]CatalogState, 0, len(g.backends))
+	for _, id := range slices.Sorted(maps.Keys(g.backends)) {
+		entry := g.catalog.entries[id]
+		state := "unavailable"
+		switch {
+		case now.Before(entry.expires):
+			state = "fresh"
+		case now.Before(entry.expires.Add(modelSnapshotTTL - modelCacheTTL)):
+			state = "stale"
+		}
+		if state == "unavailable" {
+			models = append(models, g.backends[id].Model)
+		} else {
+			models = append(models, entry.models...)
+		}
+		states = append(states, CatalogState{Provider: id, State: state})
+	}
+	slices.SortFunc(models, compareModel)
+	return models, states
 }
 
 // Models caches successful catalogs per provider and may return usable models with
@@ -180,15 +217,17 @@ func (g *Gateway) discoverModels(ctx context.Context) ([]Model, map[string]catal
 		backend := g.backends[id]
 		entry := previous[id]
 		if !time.Now().Before(entry.expires) {
-			var err error
 			providerCtx, cancel := context.WithTimeout(ctx, ModelDiscoveryTimeout/time.Duration(len(g.backends)))
-			entry.models, err = discoverBackend(providerCtx, backend)
+			discovered, err := discoverBackend(providerCtx, backend)
 			cancel()
 			if err != nil {
 				failures = append(failures, &ModelDiscoveryError{Provider: id, Cause: err})
+				if !entry.expires.IsZero() {
+					entries[id] = entry
+				}
 				continue
 			}
-			entry.expires = time.Now().Add(modelCacheTTL)
+			entry = catalogEntry{models: discovered, expires: time.Now().Add(modelCacheTTL)}
 		}
 		entries[id] = entry
 		models = append(models, entry.models...)

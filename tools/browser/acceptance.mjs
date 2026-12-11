@@ -138,7 +138,11 @@ async function checks() {
   report.cases.push('UI renders with bundled assets, no cloud assistant, and off-origin requests blocked');
 
   const before = report.requests.length;
+  const cacheResponse = page.waitForResponse(response => response.url() === `${base}/v1/models?discovery=cache`);
   await page.getByRole('link', {name: 'Open chat playground'}).click();
+  const cachedModels = await cacheResponse;
+  assert.equal(cachedModels.status(), 200);
+  assert.equal(cachedModels.headers()['x-harness-gateway-catalog-state'], 'codex=unavailable, copilot=unavailable');
   assert.equal(page.url(), `${base}/playground`);
   assert.deepEqual(await page.locator('#model option').allTextContents(), ['codex', 'copilot']);
   const prompt = page.getByLabel('Prompt');
@@ -168,7 +172,11 @@ async function checks() {
       assert.equal(await reply.textContent(), 'ready');
       const other = await context.newPage();
       try {
+        assert.equal(await page.getByRole('button', {name: 'Load native models'}).getAttribute('aria-disabled'), 'true');
+        const cached = other.waitForResponse(response => response.url().endsWith('/v1/models?discovery=cache'));
         await other.goto(`${base}/playground`);
+        assert.equal((await cached).status(), 200);
+        assert.equal((await liveCLIs()).length, 1);
         await other.getByLabel('Prompt').fill('Say hello');
         const response = other.waitForResponse(r => r.url().endsWith('/v1/chat/completions'));
         await other.getByRole('button', {name: 'Send prompt'}).click();
@@ -269,7 +277,10 @@ async function checks() {
   };
   const close = () => page.getByRole('button', { name: 'Close Client', exact: true }).click();
   const send = async (method, path) => {
-    const pending = page.waitForResponse(response => response.url() === base + path && response.request().method() === method.toUpperCase());
+    const pending = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === base && url.pathname === path && response.request().method() === method.toUpperCase();
+    });
     await page.getByRole('button', { name: new RegExp(`Send ${method} request to`) }).click();
     return pending;
   };
@@ -279,7 +290,9 @@ async function checks() {
   report.cases.push('health request through Scalar');
 
   await open('get', '/v1/models');
-  const models = await (await send('get', '/v1/models')).json();
+  const nativeCatalog = await send('get', '/v1/models');
+  assert.equal(nativeCatalog.headers()['x-harness-gateway-catalog-state'], undefined);
+  const models = await nativeCatalog.json();
   for (const id of ['codex', 'copilot', 'codex/native-one', 'copilot/native-one']) assert(models.data.some(model => model.id === id));
   await until(async () => (await page.locator('body').innerText()).includes('codex/native-one'), 'model catalog visible in client');
   await close();

@@ -7,6 +7,12 @@ import (
 	"encoding/json"
 )
 
+// Defines values for ListModelsParamsDiscovery.
+const (
+	Cache  ListModelsParamsDiscovery = "cache"
+	Native ListModelsParamsDiscovery = "native"
+)
+
 // APIError defines model for APIError.
 type APIError struct {
 	Code    *string `json:"code"`
@@ -130,6 +136,15 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	TotalTokens      int `json:"total_tokens"`
 }
+
+// ListModelsParams defines parameters for ListModels.
+type ListModelsParams struct {
+	// Discovery Use native for normal discovery or cache to list aliases and recent snapshots without starting a CLI.
+	Discovery *ListModelsParamsDiscovery `form:"discovery,omitempty" json:"discovery,omitempty"`
+}
+
+// ListModelsParamsDiscovery defines parameters for ListModels.
+type ListModelsParamsDiscovery string
 
 // CreateChatCompletionJSONRequestBody defines body for CreateChatCompletion for application/json ContentType.
 type CreateChatCompletionJSONRequestBody = ChatRequest

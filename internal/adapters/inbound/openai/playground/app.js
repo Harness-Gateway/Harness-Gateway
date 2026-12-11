@@ -18,8 +18,41 @@ async function checkResponse(response) {
   }
 }
 
+function replaceModels(data) {
+  const selected = model.value;
+  const ids = [...new Set([...aliases, ...data.map(entry => entry.id)])];
+  model.replaceChildren(...ids.map(id => new Option(id, id)));
+  if (ids.includes(selected)) model.value = selected;
+}
+
+const initialCatalog = new AbortController();
+async function loadCachedModels() {
+  const status = field('catalog-status');
+  try {
+    const response = await fetch('/v1/models?discovery=cache', {
+      cache: 'no-store', signal: initialCatalog.signal,
+    });
+    await checkResponse(response);
+    const {data} = await response.json();
+    if (initialCatalog.signal.aborted) return;
+    replaceModels(data);
+    const states = (response.headers.get('X-Harness-Gateway-Catalog-State') || '')
+      .split(',').map(entry => entry.trim());
+    const stale = states.filter(entry => entry.endsWith('=stale')).map(entry => entry.split('=')[0]);
+    status.textContent = stale.length
+      ? `Cached models may be out of date for ${stale.join(', ')}.`
+      : data.some(entry => !aliases.includes(entry.id)) ? 'Cached models loaded.' : 'Native models are loaded on request.';
+  } catch (error) {
+    if (!initialCatalog.signal.aborted) status.textContent = error.message;
+  }
+}
+loadCachedModels();
+
+let discovering = false;
 discover.addEventListener('click', async () => {
-  if (discover.hasAttribute('aria-disabled')) return;
+  if (active || discovering) return;
+  initialCatalog.abort();
+  discovering = true;
   discover.setAttribute('aria-disabled', 'true');
   field('catalog-status').textContent = 'Loading native models…';
   let requestID;
@@ -28,10 +61,7 @@ discover.addEventListener('click', async () => {
     requestID = response.headers.get('X-Request-ID');
     await checkResponse(response);
     const {data} = await response.json();
-    const selected = model.value;
-    const ids = [...new Set([...aliases, ...data.map(entry => entry.id)])];
-    model.replaceChildren(...ids.map(id => new Option(id, id)));
-    if (ids.includes(selected)) model.value = selected;
+    replaceModels(data);
     const degraded = response.headers.get('X-Harness-Gateway-Degraded-Providers');
     field('catalog-status').textContent = degraded
       ? errorMessage(new Error(`Model discovery unavailable for ${degraded}. Available models are listed.`), requestID)
@@ -39,7 +69,8 @@ discover.addEventListener('click', async () => {
   } catch (error) {
     field('catalog-status').textContent = errorMessage(error, requestID);
   } finally {
-    discover.removeAttribute('aria-disabled');
+    discovering = false;
+    if (!active) discover.removeAttribute('aria-disabled');
   }
 });
 
@@ -83,6 +114,7 @@ field('chat').addEventListener('submit', async event => {
   }
   const controller = new AbortController();
   active = controller;
+  discover.setAttribute('aria-disabled', 'true');
   send.disabled = true;
   cancel.disabled = false;
   cancel.focus();
@@ -123,6 +155,7 @@ field('chat').addEventListener('submit', async event => {
     clearInterval(timer);
     updateElapsed();
     active = undefined;
+    if (!discovering) discover.removeAttribute('aria-disabled');
     send.disabled = false;
     if (document.activeElement === cancel) send.focus();
     cancel.disabled = true;

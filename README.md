@@ -10,24 +10,26 @@ session. No provider API key or gateway authentication is needed.
 
 ## Quickstart
 
-Install a development build to try the playground and local diagnostics, then
-put Go's binary directory (`go env GOBIN`, or `go env GOPATH` with `/bin`
-appended) on your PATH.
+Download the [v0.1.15 archive](https://github.com/Harness-Gateway/Harness-Gateway/releases/tag/v0.1.15)
+for your OS and architecture. Verify it against `SHA256SUMS`, then extract the
+executable and add its directory to `PATH`. The archive runs without Go.
+See [Install](#install) for checksum commands and source installation.
+
+Install the CLI you want to use, then sign in as the same OS user who will run
+the gateway. The [CI-tested versions](.github/tested-cli-versions.env) file lists
+the versions to use if you need to pin a launcher.
+
+| Harness | CLI package | Sign in |
+| --- | --- | --- |
+| Codex | `@openai/codex` | Run `codex login` and finish sign-in |
+| Copilot | `@github/copilot` | Run `copilot`, enter `/login`, then exit |
 
 ```bash
-GOPROXY=direct go install github.com/harness-gateway/harness-gateway/cmd/harness-gateway@dev
+harness-gateway --harnesses auto
 ```
 
-Install the CLI or CLIs you want to use. The [CI-tested versions](.github/tested-cli-versions.env)
-file lists the exact versions to use if you need to install or pin a launcher.
-Substitute those values for `VERSION` in `npm install -g @openai/codex@VERSION`
-or `npm install -g @github/copilot@VERSION`.
-
-| Use | Sign in as the user running the gateway | Start the gateway |
-| --- | --- | --- |
-| Codex only | Run `codex login` and finish sign-in | `harness-gateway --harnesses codex` |
-| Copilot only | Run `copilot`, enter `/login`, then exit after sign-in | `harness-gateway --harnesses copilot` |
-| Both | Sign in to both CLIs | `harness-gateway` |
+Auto selection uses the CLIs it finds and reports any missing provider. On Windows,
+use `.\harness-gateway.exe --harnesses auto` from the directory where you extracted it.
 
 Open [the playground](http://127.0.0.1:8789/playground), select the `codex` or
 `copilot` alias, enter **Say hello**, and choose **Send prompt**. The reply
@@ -42,7 +44,7 @@ curl --fail-with-body -N http://127.0.0.1:8789/v1/chat/completions -H 'Content-T
 | If you see | Try |
 | --- | --- |
 | CLI executable missing | Install it, add it to PATH, or pass its full path with `--codex-path` or `--copilot-path`. With one CLI installed, start only that harness. |
-| Copilot protocol mismatch | Run `harness-gateway doctor --local --harnesses copilot`. Install the CI-tested Copilot version and restart the gateway. This development build expects protocol v4. |
+| Copilot protocol mismatch | Run `harness-gateway doctor --local --harnesses copilot`. Install the CI-tested Copilot version and restart the gateway. This release expects protocol v4. |
 | Model unavailable | Check that the alias is enabled, verify CLI sign-in and model access, and try another model from **Load native models**. If an alias has an explicit default, update its `--codex-model` or `--copilot-model` setting and restart. |
 | Port already in use | Start with `--listen 127.0.0.1:8790` and use the playground URL printed at startup. |
 
@@ -51,10 +53,30 @@ and the [Copilot sign-in guide](https://docs.github.com/en/copilot/how-tos/copil
 
 ## Install
 
+### Prebuilt archives
+
+Download the archive and `SHA256SUMS` from the
+[release page](https://github.com/Harness-Gateway/Harness-Gateway/releases/tag/v0.1.15).
+Use the archive suffix that matches your system.
+
+| OS | Architecture suffix | Archive type |
+| --- | --- | --- |
+| Linux | `linux_amd64`, `linux_arm64` | `.tar.gz` |
+| macOS | `darwin_amd64`, `darwin_arm64` | `.tar.gz` |
+| Windows | `windows_amd64` | `.zip` |
+
+Calculate the selected archive's hash with `sha256sum ARCHIVE` on Linux,
+`shasum -a 256 ARCHIVE` on macOS, or
+`Get-FileHash -Algorithm SHA256 ARCHIVE` in PowerShell. Compare it to the line
+for that filename in `SHA256SUMS`. Run `harness-gateway --version` after
+extraction to confirm the version, commit, and platform.
+
+### Source installation
+
 Use Go 1.27.3+ and the module package path, without `https://`:
 
 ```bash
-go install github.com/harness-gateway/harness-gateway/cmd/harness-gateway@v0.1.14
+go install github.com/harness-gateway/harness-gateway/cmd/harness-gateway@v0.1.15
 ```
 
 This installs the command **`harness-gateway`** into `GOBIN`, or into
@@ -84,10 +106,10 @@ bash setup.sh
 bash setup.sh --version dev
 
 # Select another module version or destination; avoid editing ~/.bashrc.
-bash setup.sh --version v0.1.14 --bin-dir "$HOME/.local/bin" --no-path
+bash setup.sh --version v0.1.15 --bin-dir "$HOME/.local/bin" --no-path
 ```
 
-Without `--version`, the script selects `v0.1.14`. It requires Go to be installed.
+Without `--version`, the script selects `v0.1.15`. It requires Go to be installed.
 With `--version dev`, it also requires Git and bypasses the module proxy for that
 installation so the branch resolves freshly. Tagged installs keep your configured
 proxy settings.
@@ -101,21 +123,26 @@ binary, setup prints its location and the export command to select this installa
 Install the release without cloning the repository:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Harness-Gateway/harness-gateway/v0.1.14/setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Harness-Gateway/harness-gateway/v0.1.15/setup.sh | bash
 ```
 
 To download and inspect the script before running it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Harness-Gateway/harness-gateway/v0.1.14/setup.sh -o /tmp/harness-gateway-setup.sh
+curl -fsSL https://raw.githubusercontent.com/Harness-Gateway/harness-gateway/v0.1.15/setup.sh -o /tmp/harness-gateway-setup.sh
 bash /tmp/harness-gateway-setup.sh
 ```
 
 ## Run
 
-Enable at least one signed-in CLI. The default configuration enables both.
+Enable at least one signed-in CLI. The default configuration requires both.
+Use `--harnesses auto` to select the CLIs installed on PATH, or provide an
+explicit comma-separated list to require those providers. Auto selection checks
+for executables. Use `harness-gateway doctor --local --harnesses auto` to check
+their protocol handshakes, and send a prompt to exercise inference. An invalid
+explicit `--codex-path` or `--copilot-path` fails startup under auto selection.
 Go 1.27.3+ is needed for source installation and development. Prebuilt binaries
-run independently of Go. Harness-Gateway v0.1.14 requires a protocol-v4 Copilot CLI. If you are running v0.1.13
+run independently of Go. Harness-Gateway v0.1.15 requires a protocol-v4 Copilot CLI. If you are running v0.1.13
 with a protocol mismatch, install `@github/copilot@1.0.105` into a separate npm
 prefix and pass the full launcher path via `--copilot-path`.
 
@@ -123,7 +150,7 @@ prefix and pass the full launcher path via `--copilot-path`.
 harness-gateway
 ```
 
-The release version is **v0.1.14**. See [release notes](CHANGELOG.md). To build a
+The release version is **v0.1.15**. See [release notes](CHANGELOG.md). To build a
 local executable and inspect its version, source revision, and platform:
 
 ```bash
@@ -164,7 +191,7 @@ Long options use `--`; their short aliases use `-` followed by one letter:
 | `-h` | `--help` | Show help |
 | `-v` | `--version` | Print version and build identity |
 | `-l` | `--listen` | Set the loopback listen address |
-| `-H` | `--harnesses` | Select enabled harnesses |
+| `-H` | `--harnesses` | Select required harnesses or use `auto` |
 | `-d` | `--directory` | Set the CLI working directory |
 | `-t` | `--timeout` | Set the completion timeout |
 | `-c` | `--concurrency` | Set the maximum simultaneous completions |
@@ -192,6 +219,14 @@ healthy providers remain available and the response identifies the failed
 providers in `X-Harness-Gateway-Degraded-Providers`. If every provider fails,
 the gateway returns an error. Each caller can cancel independently, and the last
 caller waits for cleanup. Responses use `Cache-Control: no-store`.
+
+Use `GET /v1/models?discovery=cache` to read configured aliases and native IDs
+from successful catalogs without launching a CLI or waiting for refresh.
+`X-Harness-Gateway-Catalog-State` reports each enabled provider as `fresh`
+(within 30 seconds), `stale` (up to five minutes after the last success), or
+`unavailable`. Unavailable providers contribute their alias only.
+The playground uses this mode when it opens. **Load native models** requests
+normal discovery, which shares the completion concurrency budget.
 
 ```bash
 curl http://127.0.0.1:8789/v1/models
@@ -324,6 +359,11 @@ each JSON response at 1 MiB. They do not change service settings or restart it.
 
 ## Linux user service
 
+You can pass `--harnesses auto` to `service install`. Installation resolves the
+providers and writes their explicit list and absolute paths into the unit.
+Reinstall the unit to select a different set of providers.
+
+
 Systemd user-service support is opt-in and available from v0.1.8.
 The lifecycle commands and runtime workspace default below are available from
 v0.1.9; v0.1.8 provides install/uninstall and records the install directory.
@@ -331,7 +371,7 @@ Install a persistent executable first; do not use `go run` to install a
 service, because its temporary executable will disappear:
 
 ```bash
-GOBIN="$HOME/.local/bin" go install github.com/harness-gateway/harness-gateway/cmd/harness-gateway@v0.1.14
+GOBIN="$HOME/.local/bin" go install github.com/harness-gateway/harness-gateway/cmd/harness-gateway@v0.1.15
 "$HOME/.local/bin/harness-gateway" service install --listen 127.0.0.1:8789
 "$HOME/.local/bin/harness-gateway" service enable --now
 ```
@@ -482,6 +522,14 @@ host and port using the CLIs' existing authentication. The pinned Scalar bundle,
 specification, and UI assets are included in the Go binary; loading the interface
 requires no npm, CDN, external fonts, or hosted request proxy. Provider inference
 still uses the CLIs' normal network connections.
+
+## OpenAI Python SDK
+
+Use `base_url="http://127.0.0.1:8789/v1"`, `api_key="local"`, and
+`max_retries=0` with the OpenAI SDK. The CLI handles sign-in. From the
+[Python example](examples/python-openai/README.md), install the pinned SDK and
+stream a reply with `python chat.py --model codex 'Say hello'`. Use `copilot`
+if that is your enabled harness.
 
 ## Spring AI
 
@@ -685,7 +733,7 @@ Windows authenticated inference still requires a separate host.
 After publishing a stable tag, run the repository-owned verifier from the root:
 
 ```bash
-go run ./tools/releaseverify --version v0.1.14 --revision "$(git rev-parse 'v0.1.14^{commit}')"
+go run ./tools/releaseverify --version v0.1.15 --revision "$(git rev-parse 'v0.1.15^{commit}')"
 ```
 
 It installs through the public Go proxy and checksum database with a private
@@ -712,7 +760,13 @@ These Windows checks use CLI fixtures; they do not establish authenticated Windo
 inference acceptance. The workflow can also be dispatched manually for an existing
 stable tag. Java 27
 and Maven are required for that Spring AI step. Reports and diagnostics are retained
-as workflow artifacts. Release titles use only the version tag, such as `v0.1.14`.
+as workflow artifacts. Release titles use only the version tag, such as `v0.1.15`.
+
+The [archive workflow](.github/workflows/release-archives.yml) builds and tests
+each native archive before producing the `tested-release-assets` artifact.
+Stage its archives and `SHA256SUMS` together on the draft. The
+[release checklist](CONTRIBUTING.md#qualify-and-publish-a-release) covers
+candidate evidence and public archive verification.
 This post-publication workflow supplements pre-release Validate CI; it cannot
 prevent publication of a bad tag and never moves or rewrites a tag.
 
@@ -721,6 +775,7 @@ prevent publication of a bad tag and never moves or rewrites a tag.
 | Feature | MVP behavior |
 | --- | --- |
 | `GET /v1/models` | Native IDs plus default aliases; per-provider 30-second cache; shared refresh; healthy catalogs remain available when a peer fails |
+| `GET /v1/models?discovery=cache` | Aliases and bounded snapshots with provider freshness; uses no CLI slot |
 | `POST /v1/chat/completions` | Buffered JSON or SSE with `stream=true` |
 | Messages | `system`, `developer`, `user`, `assistant`; final message must be `user` |
 | Content | Strings or nonempty arrays of `{ "type": "text", "text": "..." }` |

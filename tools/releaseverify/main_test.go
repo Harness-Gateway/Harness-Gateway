@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,19 @@ func TestInstalledGatewaySmoke(t *testing.T) {
 		t.Fatalf("installed gateway HTTP checks=%d: %v", checks, err)
 	}
 	t.Logf("installed gateway passed %d HTTP checks: %s", checks, strings.TrimSpace(string(output)))
+	if !strings.HasSuffix(strings.TrimSpace(string(output)), "; "+runtime.GOOS+"/"+runtime.GOARCH+")") {
+		t.Fatalf("installed gateway platform does not match the runner: %s", output)
+	}
+	for _, name := range []string{"codex", "copilot"} {
+		t.Run("auto_"+name, func(t *testing.T) {
+			err := withFixtureGateway(ctx, t.TempDir(), binary, "auto", map[string]string{name: fixtures[name]}, func(ctx context.Context, base string) error {
+				return smokeSingleProvider(ctx, base, name)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 const commandFixtureOutput = "{\"Error\":\"fixture module download failed\"}\nsecond line Ω\n"

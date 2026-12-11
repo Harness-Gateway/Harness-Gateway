@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -72,6 +73,7 @@ type options struct {
 	logFormat                     string
 	codexPath, copilotPath        string
 	codexModel, copilotModel      string
+	codexPathSet, copilotPathSet  bool
 	timeout                       time.Duration
 	concurrency                   int
 	version                       bool
@@ -102,7 +104,7 @@ func gatewayFlags(options *options, output io.Writer, command, defaultLogFormat 
 	flags.BoolVarP(&options.help, "help", "h", false, "show this help")
 	flags.BoolVarP(&options.version, "version", "v", false, "print version and build identity")
 	flags.StringVarP(&options.address, "listen", "l", "127.0.0.1:8789", "loopback HTTP listen address")
-	flags.StringVarP(&options.harnesses, "harnesses", "H", "codex,copilot", "comma-separated enabled harnesses")
+	flags.StringVarP(&options.harnesses, "harnesses", "H", "codex,copilot", "comma-separated enabled harnesses, or auto")
 	flags.StringVarP(&options.directory, "directory", "d", ".", "working directory for CLI requests")
 	flags.DurationVarP(&options.timeout, "timeout", "t", 3*time.Minute, "maximum duration of a completion")
 	flags.IntVarP(&options.concurrency, "concurrency", "c", 2, "maximum simultaneous completions")
@@ -118,6 +120,8 @@ func parseGatewayFlags(flags *pflag.FlagSet, options *options, args []string) er
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	options.codexPathSet = flags.Changed("codex-path")
+	options.copilotPathSet = flags.Changed("copilot-path")
 	if options.help {
 		flags.Usage()
 		return pflag.ErrHelp
@@ -157,43 +161,68 @@ func prepareBackends(options options, directory string) ([]application.Backend, 
 	if options.timeout <= 0 || options.concurrency < 1 {
 		return nil, nil, errors.New("timeout and concurrency must be positive")
 	}
+	automatic := strings.TrimSpace(options.harnesses) == "auto"
+	names := strings.Split(options.harnesses, ",")
+	if automatic {
+		names = []string{"codex", "copilot"}
+	}
 	var backends []application.Backend
 	var harnesses []harnessStatus
 	seen := map[string]bool{}
-	for _, name := range strings.Split(options.harnesses, ",") {
+	for _, name := range names {
 		name = strings.TrimSpace(name)
 		if seen[name] {
 			return nil, nil, fmt.Errorf("duplicate harness %q", name)
 		}
 		seen[name] = true
+		var path, model string
+		var explicitPath bool
 		switch name {
 		case "codex":
-			path, err := exec.LookPath(options.codexPath)
-			if err != nil {
-				return nil, nil, fmt.Errorf("find codex CLI: %w", err)
-			}
-			path, err = filepath.Abs(path)
-			if err != nil {
-				return nil, nil, err
-			}
-			backends = append(backends, application.Backend{Model: application.Model{ID: name, Provider: name}, Harness: &codex.Harness{Path: path, Model: options.codexModel, Directory: directory}})
-			harnesses = append(harnesses, harnessStatus{name: name, executable: path, model: options.codexModel})
+			path, model, explicitPath = options.codexPath, options.codexModel, options.codexPathSet
 		case "copilot":
-			path, err := exec.LookPath(options.copilotPath)
-			if err != nil {
-				return nil, nil, fmt.Errorf("find copilot CLI: %w", err)
-			}
-			path, err = filepath.Abs(path)
-			if err != nil {
-				return nil, nil, err
-			}
-			backends = append(backends, application.Backend{Model: application.Model{ID: name, Provider: name}, Harness: &copilot.Harness{Path: path, Model: options.copilotModel, Directory: directory}})
-			harnesses = append(harnesses, harnessStatus{name: name, executable: path, model: options.copilotModel})
+			path, model, explicitPath = options.copilotPath, options.copilotModel, options.copilotPathSet
 		default:
 			return nil, nil, fmt.Errorf("unknown harness %q", name)
 		}
+		resolved, err := exec.LookPath(path)
+		if err != nil {
+			if automatic && !explicitPath && errors.Is(err, exec.ErrNotFound) {
+				continue
+			}
+			return nil, nil, fmt.Errorf("find %s CLI %q: %w", name, path, err)
+		}
+		resolved, err = filepath.Abs(resolved)
+		if err != nil {
+			return nil, nil, err
+		}
+		backend := application.Backend{Model: application.Model{ID: name, Provider: name}}
+		switch name {
+		case "codex":
+			backend.Harness = &codex.Harness{Path: resolved, Model: model, Directory: directory}
+		case "copilot":
+			backend.Harness = &copilot.Harness{Path: resolved, Model: model, Directory: directory}
+		}
+		backends = append(backends, backend)
+		harnesses = append(harnesses, harnessStatus{name: name, executable: resolved, model: model})
+	}
+	if len(harnesses) == 0 {
+		return nil, nil, errors.New("no Codex or Copilot CLI found; install one on PATH or specify --codex-path or --copilot-path")
 	}
 	return backends, harnesses, nil
+}
+
+func skippedHarnesses(selection string, harnesses []harnessStatus) []string {
+	if strings.TrimSpace(selection) != "auto" {
+		return nil
+	}
+	var skipped []string
+	for _, name := range []string{"codex", "copilot"} {
+		if !slices.ContainsFunc(harnesses, func(harness harnessStatus) bool { return harness.name == name }) {
+			skipped = append(skipped, name)
+		}
+	}
+	return skipped
 }
 
 func run(options options, logger *slog.Logger) error {
@@ -222,6 +251,9 @@ func run(options options, logger *slog.Logger) error {
 	go func() { stopped <- server.Serve(listener) }()
 	defer server.Close()
 
+	for _, name := range skippedHarnesses(options.harnesses, harnesses) {
+		logger.Info("Harness CLI skipped by auto selection; executable not found", "harness", name)
+	}
 	harnesses = identifyHarnessVersions(signals, harnesses)
 	if signals.Err() == nil {
 		for _, harness := range harnesses {

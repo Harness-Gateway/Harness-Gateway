@@ -453,3 +453,50 @@ func TestSlowProviderLeavesTimeForHealthyCatalog(t *testing.T) {
 		}
 	})
 }
+
+func TestCachedModelsRetainsBoundedSnapshotThroughRefreshFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refreshStarted, release := make(chan struct{}), make(chan struct{})
+		calls := 0
+		failure := errors.New("catalog failure")
+		g := modelGateway(func(ctx context.Context) ([]string, error) {
+			calls++
+			if calls == 1 {
+				return []string{"native"}, nil
+			}
+			close(refreshStarted)
+			<-release
+			return nil, failure
+		}, 1)
+		check := func(state string, ids ...string) {
+			t.Helper()
+			models, states := g.CachedModels()
+			var got []string
+			for _, model := range models {
+				got = append(got, model.ID)
+			}
+			if !reflect.DeepEqual(got, ids) || !reflect.DeepEqual(states, []CatalogState{{Provider: "test", State: state}}) {
+				t.Fatalf("unexpected snapshot: %v %v", got, states)
+			}
+		}
+		check("unavailable", "test")
+		if _, err := g.Models(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		check("fresh", "test", "test/native")
+		time.Sleep(modelCacheTTL)
+		refresh := asyncModels(g, t.Context())
+		<-refreshStarted
+		check("stale", "test", "test/native")
+		close(release)
+		if result := <-refresh; !errors.Is(result.err, failure) || len(result.models) != 0 {
+			t.Fatalf("native discovery must report its failure: %+v", result)
+		}
+		check("stale", "test", "test/native")
+		time.Sleep(modelSnapshotTTL - modelCacheTTL)
+		check("unavailable", "test")
+		if calls != 2 {
+			t.Fatalf("cached reads started discovery: %d calls", calls)
+		}
+	})
+}

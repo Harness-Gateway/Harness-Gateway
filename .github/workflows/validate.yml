@@ -71,6 +71,27 @@ jobs:
         run: go test -race -p 1 ./...
       - run: go build ./...
 
+  python-sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: examples/python-openai/requirements.txt
+      - name: Run SDK acceptance against local CLI fixtures
+        shell: bash
+        run: |
+          python -m pip install -r examples/python-openai/requirements.txt
+          HARNESS_GATEWAY_PYTHON_SDK="$(command -v python)" go test -v -count=1 -timeout=3m -run '^TestPythonSDK$' ./tools/releaseverify
+
   systemd-service:
     runs-on: ubuntu-latest
     timeout-minutes: 15
