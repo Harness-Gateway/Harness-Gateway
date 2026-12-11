@@ -245,28 +245,76 @@ exec "$target-real" "$@"
 	if readErr != nil || catalog.StatusCode != 200 || !strings.Contains(string(models), "codex/native-one") || !strings.Contains(string(models), "copilot/native-one") {
 		t.Fatalf("service discovery: %v HTTP %d %s", readErr, catalog.StatusCode, models)
 	}
-	for _, model := range []string{"codex", "copilot"} {
-		for _, stream := range []bool{false, true} {
-			request, err := http.NewRequestWithContext(t.Context(), "POST", base+"/v1/chat/completions", strings.NewReader(chatBody(model, "normal", stream)))
+	smoke := func(base string) {
+		for _, model := range []string{"codex", "copilot"} {
+			for _, stream := range []bool{false, true} {
+				request, err := http.NewRequestWithContext(t.Context(), "POST", base+"/v1/chat/completions", strings.NewReader(chatBody(model, "normal", stream)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Content-Type", "application/json")
+				response, err := client.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, readErr := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if readErr != nil || response.StatusCode != 200 {
+					t.Fatalf("%s stream=%t: %v HTTP %d %s", model, stream, readErr, response.StatusCode, data)
+				}
+				if stream && !strings.Contains(string(data), "data: [DONE]") {
+					t.Fatalf("incomplete SSE: %s", data)
+				}
+				if !stream && !strings.Contains(string(data), "hello world") {
+					t.Fatalf("missing buffered text: %s", data)
+				}
+			}
+		}
+	}
+	smoke(base)
+	if !explicitDirectory {
+		dropInPath := filepath.Join(unit+".d", "fixture.conf")
+		checkBuild := func(binary string) {
+			base, pid = ready()
+			versionOutput := command(binary, "--version")
+			_, build, ok := strings.Cut(versionOutput, " (")
+			build, _, foundPlatform := strings.Cut(build, "; ")
+			if !ok || !foundPlatform {
+				t.Fatalf("unexpected version output: %s", versionOutput)
+			}
+			status := command(paths["gateway"], "status")
+			if !strings.Contains(status, build) {
+				t.Fatalf("unexpected running build: want %q in %s", build, status)
+			}
+			if retained, err := os.ReadFile(dropInPath); err != nil || string(retained) != dropin {
+				t.Fatalf("upgrade changed the service drop-in: %v", err)
+			}
+			smoke(base)
+		}
+		replace := func(from, to string) {
+			data, err := os.ReadFile(from)
 			if err != nil {
 				t.Fatal(err)
 			}
-			request.Header.Set("Content-Type", "application/json")
-			response, err := client.Do(request)
-			if err != nil {
+			if err := os.WriteFile(to+".new", data, 0700); err != nil {
 				t.Fatal(err)
 			}
-			data, readErr := io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			if readErr != nil || response.StatusCode != 200 {
-				t.Fatalf("%s stream=%t: %v HTTP %d %s", model, stream, readErr, response.StatusCode, data)
+			if err := os.Rename(to+".new", to); err != nil {
+				t.Fatal(err)
 			}
-			if stream && !strings.Contains(string(data), "data: [DONE]") {
-				t.Fatalf("incomplete SSE: %s", data)
-			}
-			if !stream && !strings.Contains(string(data), "hello world") {
-				t.Fatalf("missing buffered text: %s", data)
-			}
+		}
+		candidate := os.Getenv("HARNESS_GATEWAY_SYSTEMD_GATEWAY")
+		previous := os.Getenv("HARNESS_GATEWAY_SYSTEMD_PREVIOUS")
+		for _, pair := range [][2]string{
+			{previous, os.Getenv("HARNESS_GATEWAY_SYSTEMD_PREVIOUS_COPILOT")},
+			{candidate, os.Getenv("HARNESS_GATEWAY_SYSTEMD_COPILOT")},
+			{previous, os.Getenv("HARNESS_GATEWAY_SYSTEMD_PREVIOUS_COPILOT")},
+			{candidate, os.Getenv("HARNESS_GATEWAY_SYSTEMD_COPILOT")},
+		} {
+			replace(pair[1], paths["copilot"]+"-real")
+			replace(pair[0], paths["gateway"])
+			command(paths["gateway"], "service", "restart")
+			checkBuild(pair[0])
 		}
 	}
 	for _, action := range []string{"restart", "crash", "stop"} {

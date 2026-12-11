@@ -24,6 +24,10 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+previous_version=v0.1.13
+previous_source=$(go mod download -json "github.com/harness-gateway/harness-gateway@$previous_version" | jq -er .Dir)
+GOBIN="$test_root" go install "github.com/harness-gateway/harness-gateway/cmd/harness-gateway@$previous_version"
+(cd "$previous_source" && go test -c -o "$test_root/copilot-previous" ./internal/adapters/outbound/copilot)
 go build -o "$test_root/gateway" ./cmd/harness-gateway
 go test -c -o "$test_root/codex" ./internal/adapters/outbound/codex
 go test -c -o "$test_root/copilot" ./internal/adapters/outbound/copilot
@@ -40,6 +44,8 @@ sudo -u "$test_user" env -i HOME="/home/$test_user" \
   XDG_RUNTIME_DIR="/run/user/$test_uid" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$test_uid/bus" \
   HARNESS_GATEWAY_TEST_SYSTEMD=1 \
+  HARNESS_GATEWAY_SYSTEMD_PREVIOUS="$test_root/harness-gateway" \
+  HARNESS_GATEWAY_SYSTEMD_PREVIOUS_COPILOT="$test_root/copilot-previous" \
   HARNESS_GATEWAY_SYSTEMD_GATEWAY="$test_root/gateway" \
   HARNESS_GATEWAY_SYSTEMD_CODEX="$test_root/codex" \
   HARNESS_GATEWAY_SYSTEMD_COPILOT="$test_root/copilot" \
