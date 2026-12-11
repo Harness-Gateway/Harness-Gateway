@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,17 +12,23 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: go run ./tools/check")
+	quick := flag.Bool("quick", false, "check formatting, vet, and test gateway packages or the supplied package patterns")
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "usage: go run ./tools/check [--quick [package ...]]")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	if !*quick && flag.NArg() != 0 {
+		flag.Usage()
 		os.Exit(2)
 	}
-	if err := check(); err != nil {
+	if err := check(*quick, flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "check:", err)
 		os.Exit(1)
 	}
 }
 
-func check() error {
+func check(quick bool, packages []string) error {
 	if _, err := os.Stat("api/generate.go"); err != nil {
 		return fmt.Errorf("run from the repository root: %w", err)
 	}
@@ -34,25 +41,43 @@ func check() error {
 		return fmt.Errorf("run go fmt ./... to format:\n%s", output)
 	}
 	var failures []error
-	for _, step := range []struct {
-		name string
-		args []string
-	}{
-		{"Go vet", []string{"vet", "./..."}},
-		{"Go tests", []string{"test", "./..."}},
-		{"OpenAPI document", []string{"run", "github.com/getkin/kin-openapi/cmd/validate@v0.133.0", "--", "api/openapi.json"}},
-		{"Pinned upstream OpenAPI projection", []string{"test", "-count=1", "-run", "^TestPinnedUpstreamProjection$", "./tools/project-openapi"}},
-	} {
+	for _, step := range goChecks(quick, packages) {
 		fmt.Printf("== %s ==\n", step.name)
 		if err := runGo("", step.args...); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", step.name, err))
 		}
 	}
-	fmt.Println("== Generated OpenAPI types ==")
-	if err := checkGenerated(); err != nil {
-		failures = append(failures, fmt.Errorf("generated OpenAPI types: %w", err))
+	if !quick {
+		fmt.Println("== Generated OpenAPI types ==")
+		if err := checkGenerated(); err != nil {
+			failures = append(failures, fmt.Errorf("generated OpenAPI types: %w", err))
+		}
 	}
 	return errors.Join(failures...)
+}
+
+type goCheck struct {
+	name string
+	args []string
+}
+
+func goChecks(quick bool, packages []string) []goCheck {
+	if !quick {
+		packages = []string{"./..."}
+	} else if len(packages) == 0 {
+		packages = []string{"./cmd/...", "./internal/..."}
+	}
+	checks := []goCheck{
+		{"Go vet", append([]string{"vet"}, packages...)},
+		{"Go tests", append([]string{"test"}, packages...)},
+	}
+	if quick {
+		return checks
+	}
+	return append(checks,
+		goCheck{"OpenAPI document", []string{"run", "github.com/getkin/kin-openapi/cmd/validate@v0.133.0", "--", "api/openapi.json"}},
+		goCheck{"Pinned upstream OpenAPI projection", []string{"test", "-count=1", "-run", "^TestPinnedUpstreamProjection$", "./tools/project-openapi"}},
+	)
 }
 
 func runGo(dir string, args ...string) error {

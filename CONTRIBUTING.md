@@ -1,6 +1,18 @@
 # Contributing to Harness-Gateway
 
-Run this from the repository root with Go 1.27.3 or later.
+For everyday Go edits, run these commands from the repository root with Go
+1.27.3 or later.
+
+```sh
+go run ./tools/check --quick
+go run ./tools/check --quick ./internal/application
+```
+
+Quick mode checks formatting across the repository and runs vet and tests for
+the gateway and internal packages by default. Supply package patterns to focus
+vet and tests on the packages you changed.
+
+Run the full CI-equivalent Go check and build before submitting changes.
 
 ```sh
 go run ./tools/check
@@ -75,8 +87,10 @@ provider accounts.
    streamed reply from each provider. Record the gateway commit, CLI versions,
    and selected models. This consumes account allowance. Keep the fixture and
    authenticated results separate.
-3. Merge the pull request after its checks pass. Tag the qualified commit from
-   `dev` once it is in `main`'s history. Wait for Validate, the CLI canary, and
+3. Use the pull request for review and CI. After its checks pass, verify that
+   the current `main` is an ancestor of the reviewed `dev` commit. Fast-forward
+   `main` with `git push origin <qualified-dev-sha>:refs/heads/main`, then tag
+   that same commit. Wait for Validate, the CLI canary, and
    the archive matrix for that tag. Download `tested-release-assets` from the
    successful tag run. Create a draft release whose title equals the tag and
    attach those five archives and `SHA256SUMS`. Compare the staged downloads
