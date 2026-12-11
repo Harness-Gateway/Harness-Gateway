@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +108,6 @@ func TestStreamFailuresCannotProduceTPS(t *testing.T) {
 		"done without finish": "data: [DONE]\n\n",
 		"malformed":           "data: invalid JSON\n\n",
 		"role only":           "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
-		"text without usage":  "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := measure(context.Background(), "codex", "http", 1, false, func(_ context.Context, emit func(string) error) (domain.Result, error) {
@@ -183,5 +185,50 @@ func BenchmarkTransport(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestMissingUsageRetainsLatencyWithoutTPS(t *testing.T) {
+	s := measure(t.Context(), "codex", "http", 1, false, func(_ context.Context, emit func(string) error) (domain.Result, error) {
+		return domain.Result{}, emit("hello")
+	})
+	group := summarize([]sample{s})[1]
+	if s.Error != "" || s.FirstText == nil || s.EndToEndTPS != nil || group.Success != 1 || group.MissingUsage != 1 || group.OutputTokens != 0 {
+		t.Fatalf("unexpected missing-usage measurement: %+v %+v", s, group)
+	}
+}
+
+func TestInstalledBenchmarkRetainsMixedLoadAndOverload(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		if request.Model == "copilot/test" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":3}}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	out := filepath.Join(t.TempDir(), "output")
+	if err := runInstalled(t.Context(), server.URL, out, "test", "low", 2, 1, 4, 0, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary struct {
+		Providers []group
+		TPS       float64 `json:"observed_output_tokens_per_wall_second"`
+	}
+	if err := json.Unmarshal(data, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Providers) != 2 || summary.Providers[0].OutputTokens != 6 || summary.Providers[1].Busy != 2 || summary.TPS <= 0 {
+		t.Fatalf("unexpected summary: %s", data)
 	}
 }

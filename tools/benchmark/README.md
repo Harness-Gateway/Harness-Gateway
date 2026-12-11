@@ -34,6 +34,24 @@ starts a fresh CLI process, even after warmups. Warmups can warm OS/provider cac
 but there is no reused CLI session. Provider prompt caching is not controlled.
 Built-in CLI retries may occur; the runner does not retry failed samples.
 
+## Mixed-provider load against an installed gateway
+
+Start the installed gateway on numeric loopback. Run the same workload with
+`-parallel 1`, `-parallel 2` and `-parallel 4`, using a new output directory
+each time. Keep gateway capacity fixed to observe overload, or match it to
+each setting to compare scaling.
+
+```bash
+go run ./tools/benchmark -live -installed-url http://127.0.0.1:8789 \
+  -parallel 4 -samples 10 -output-dir /tmp/harness-gateway-installed-4
+```
+
+This mode alternates providers in batches and records every response, including
+429s and failures. Observed aggregate TPS divides reported output tokens by
+measured batch wall time. On Linux, pass `-installed-pid PID` to sample gateway
+and combined descendant RSS every 100 ms. Short-lived processes can be missed,
+and combined RSS can count shared pages more than once.
+
 ## Metrics and evidence
 
 `samples.jsonl` retains every request, including warmups, with timestamps, total
@@ -41,13 +59,12 @@ wall duration, first/last nonempty assistant-text arrival, provider usage, finis
 reason, text bytes/chunk count and a text SHA256. Prompt and CLI/build provenance
 are in `metadata.json`. `gateway.log` contains request diagnostics.
 `summary.json` is updated after every completed sample; `result.json` records
-completion/failure. Failed requests stop the run and never contribute TPS.
+completion/failure. Failed requests stop the direct/HTTP comparison. Installed mode records the full batch workload. Failed requests never contribute tokens.
 
 End-to-end TPS is **provider-reported output tokens / full request seconds**.
 Duration includes CLI startup, inference, and cleanup through direct completion
 return or receipt of SSE `[DONE]`. First-text timing ignores role-only SSE chunks.
-Missing text, missing positive token usage, stream errors, non-success finishes,
-and truncated streams fail the measurement. No token counts are inferred from
+Missing text, stream errors, non-success finishes, and truncated streams fail the measurement. Successful requests without positive output usage contribute latency and are counted in `missing_positive_output_usage`. No token counts are inferred from
 bytes, words, or SSE chunk counts.
 
 Provider output usage may include reasoning tokens. The gateway's usage structure

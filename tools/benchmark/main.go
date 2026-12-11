@@ -18,6 +18,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -26,6 +27,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -54,6 +56,7 @@ type sample struct {
 	TextChunks   int           `json:"text_chunks"`
 	TextSHA256   string        `json:"text_sha256"`
 	FinishReason string        `json:"finish_reason,omitempty"`
+	HTTPStatus   int           `json:"http_status,omitempty"`
 	Error        string        `json:"error,omitempty"`
 	started      time.Time
 	hash         hash.Hash
@@ -85,6 +88,8 @@ type group struct {
 	Provider     string       `json:"provider"`
 	Route        string       `json:"route"`
 	Success      int          `json:"success"`
+	MissingUsage int          `json:"missing_positive_output_usage"`
+	Busy         int          `json:"busy"`
 	Failures     int          `json:"failures"`
 	Duration     distribution `json:"duration_seconds"`
 	FirstText    distribution `json:"first_text_seconds"`
@@ -119,11 +124,18 @@ func summarize(samples []sample) []group {
 				}
 				if s.Error != "" {
 					g.Failures++
+					if s.HTTPStatus == http.StatusTooManyRequests {
+						g.Busy++
+					}
 					continue
 				}
 				g.Success++
 				durations = append(durations, s.Duration)
 				first = append(first, *s.FirstText)
+				if s.EndToEndTPS == nil {
+					g.MissingUsage++
+					continue
+				}
 				tps = append(tps, *s.EndToEndTPS)
 				g.OutputTokens += s.Usage.OutputTokens
 				seconds += s.Duration
@@ -209,6 +221,13 @@ func readStream(body io.Reader, emit func(string) error) (domain.Result, error) 
 	return result, io.ErrUnexpectedEOF
 }
 
+type httpFailure struct {
+	status int
+	body   []byte
+}
+
+func (e *httpFailure) Error() string { return fmt.Sprintf("HTTP %d: %s", e.status, e.body) }
+
 func httpComplete(ctx context.Context, client *http.Client, url string, payload []byte, emit func(string) error) (domain.Result, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/v1/chat/completions", bytes.NewReader(payload))
 	if err != nil {
@@ -222,7 +241,7 @@ func httpComplete(ctx context.Context, client *http.Client, url string, payload 
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-		return domain.Result{}, fmt.Errorf("HTTP %d: %s", res.StatusCode, body)
+		return domain.Result{}, &httpFailure{status: res.StatusCode, body: body}
 	}
 	return readStream(res.Body, emit)
 }
@@ -237,15 +256,17 @@ func measure(ctx context.Context, provider, route string, round int, warmup bool
 		switch {
 		case s.FirstText == nil:
 			err = errors.New("no assistant text")
-		case result.Usage == nil || result.Usage.OutputTokens <= 0:
-			err = errors.New("missing positive provider output-token usage; TPS unavailable")
 		case result.FinishReason != "" && result.FinishReason != "stop":
 			err = fmt.Errorf("unsuccessful finish: %s", result.FinishReason)
 		}
 	}
 	if err != nil {
 		s.Error = err.Error()
-	} else {
+		var failure *httpFailure
+		if errors.As(err, &failure) {
+			s.HTTPStatus = failure.status
+		}
+	} else if result.Usage != nil && result.Usage.OutputTokens > 0 {
 		tps := float64(result.Usage.OutputTokens) / s.Duration
 		s.EndToEndTPS = &tps
 	}
@@ -305,14 +326,23 @@ func main() {
 	effort := flag.String("reasoning-effort", "low", "reasoning effort used on both routes")
 	timeout := flag.Duration("timeout", 3*time.Minute, "timeout per request")
 	output := flag.String("output-dir", "", "required: new directory for metadata, samples and summaries")
+	installed := flag.String("installed-url", "", "loopback URL of a separately started installed gateway; run mixed-provider load")
+	installedPID := flag.Int("installed-pid", 0, "optional Linux gateway PID for peak RSS sampling")
+	parallel := flag.Int("parallel", 1, "concurrent requests in installed mode (1..4)")
 	flag.Parse()
-	if !*live || *output == "" || *model == "" || *count < 1 || *count > 100 || *warmups < 0 || *warmups > 10 || *timeout <= 0 || flag.NArg() != 0 {
+	if !*live || *output == "" || *model == "" || *count < 1 || *count > 100 || *warmups < 0 || *warmups > 10 || *timeout <= 0 || *parallel < 1 || *parallel > 4 || *installedPID < 0 || (*installedPID != 0 && (*installed == "" || runtime.GOOS != "linux")) || (*installed == "" && *parallel != 1) || flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "require -live, -output-dir NEW_DIRECTORY, nonempty -model, samples 1..100, warmups 0..10, positive timeout, and no positional arguments")
 		os.Exit(2)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, *output, *model, *effort, *count, *warmups, *timeout); err != nil {
+	var err error
+	if *installed == "" {
+		err = run(ctx, *output, *model, *effort, *count, *warmups, *timeout)
+	} else {
+		err = runInstalled(ctx, *installed, *output, *model, *effort, *count, *warmups, *parallel, *installedPID, *timeout)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -391,10 +421,7 @@ func run(ctx context.Context, output, model, effort string, count, warmups int, 
 			provider := []string{"codex", "copilot"}[index%2]
 			route := []string{"direct", "http"}[index/2]
 			request := domain.Request{Model: model, ReasoningEffort: effort, Messages: []domain.Message{{Role: "user", Text: benchmarkPrompt}}}
-			payload, err := json.Marshal(map[string]any{"model": provider + "/" + model, "reasoning_effort": effort, "messages": []map[string]string{{"role": "user", "content": benchmarkPrompt}}, "stream": true, "stream_options": map[string]bool{"include_usage": true}})
-			if err != nil {
-				return err
-			}
+			payload := completionPayload(provider, model, effort)
 			complete := func(ctx context.Context, emit func(string) error) (domain.Result, error) {
 				return harnesses[provider].Complete(ctx, request, emit)
 			}
@@ -423,4 +450,121 @@ func run(ctx context.Context, output, model, effort string, count, warmups int, 
 		}
 	}
 	return nil
+}
+
+// runInstalled uses only numeric loopback and never follows redirects.
+func runInstalled(ctx context.Context, address, output, model, effort string, count, warmups, parallel, installedPID int, timeout time.Duration) (runErr error) {
+	target, err := url.Parse(address)
+	if err != nil || target.Scheme != "http" || target.User != nil || target.RawQuery != "" ||
+		target.Fragment != "" || target.ForceQuery || (target.Path != "" && target.Path != "/") ||
+		(target.Hostname() != "127.0.0.1" && target.Hostname() != "::1") || target.Port() == "" {
+		return errors.New("installed-url must be a numeric loopback HTTP address with a port")
+	}
+	if err := os.Mkdir(output, 0700); err != nil {
+		return err
+	}
+	defer func() {
+		status := map[string]any{"finished": time.Now().UTC(), "passed": runErr == nil}
+		if runErr != nil {
+			status["error"] = runErr.Error()
+		}
+		runErr = errors.Join(runErr, saveJSON(filepath.Join(output, "result.json"), status))
+	}()
+	var resourceSummary func() *peakRSS
+	if installedPID > 0 {
+		resourceSummary, err = startRSSSampling(installedPID)
+		if err != nil {
+			return err
+		}
+		defer resourceSummary()
+	}
+	address = strings.TrimSuffix(target.String(), "/")
+	if err := saveJSON(filepath.Join(output, "metadata.json"), map[string]any{
+		"target": address, "parallel": parallel, "samples_per_provider": count, "gateway_pid": installedPID,
+		"warmups_per_provider": warmups, "model": model, "reasoning_effort": effort,
+		"prompt": benchmarkPrompt, "timeout": timeout.String(), "started": time.Now().UTC(),
+	}); err != nil {
+		return err
+	}
+	client := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	defer client.CloseIdleConnections()
+	f, err := os.OpenFile(filepath.Join(output, "samples.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	encoder := json.NewEncoder(f)
+	var samples []sample
+	var elapsed time.Duration
+	for _, phase := range []struct {
+		rounds int
+		warmup bool
+	}{{warmups, true}, {count, false}} {
+		for offset := 0; offset < 2*phase.rounds; offset += parallel {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			batch := make([]sample, min(parallel, 2*phase.rounds-offset))
+			start := time.Now()
+			var group sync.WaitGroup
+			for i := range batch {
+				index := offset + i
+				group.Go(func() {
+					provider := []string{"codex", "copilot"}[index%2]
+					rctx, cancel := context.WithTimeout(ctx, timeout)
+					defer cancel()
+					batch[i] = measure(rctx, provider, "http", index/2+1, phase.warmup, func(ctx context.Context, emit func(string) error) (domain.Result, error) {
+						return httpComplete(ctx, client, address, completionPayload(provider, model, effort), emit)
+					})
+				})
+			}
+			group.Wait()
+			if !phase.warmup {
+				elapsed += time.Since(start)
+			}
+			for _, s := range batch {
+				if err := encoder.Encode(s); err != nil {
+					return err
+				}
+			}
+			samples = append(samples, batch...)
+		}
+	}
+	var groups []group
+	var tokens, success int
+	for _, g := range summarize(samples) {
+		if g.Route == "http" {
+			groups = append(groups, g)
+			tokens += g.OutputTokens
+			success += g.Success
+		}
+	}
+	summary := map[string]any{
+		"providers": groups, "measured_batch_seconds": elapsed.Seconds(),
+	}
+	if tokens > 0 && elapsed > 0 {
+		summary["observed_output_tokens_per_wall_second"] = float64(tokens) / elapsed.Seconds()
+	}
+	if resourceSummary != nil {
+		summary["sampled_peak_rss"] = resourceSummary()
+	}
+	if err := saveJSON(filepath.Join(output, "summary.json"), summary); err != nil {
+		return err
+	}
+	if success == 0 {
+		return errors.New("all measured completions failed; see retained samples")
+	}
+	return nil
+}
+
+func completionPayload(provider, model, effort string) []byte {
+	// The payload contains only strings and booleans.
+	payload, _ := json.Marshal(map[string]any{
+		"model": provider + "/" + model, "reasoning_effort": effort, "stream": true,
+		"messages":       []map[string]string{{"role": "user", "content": benchmarkPrompt}},
+		"stream_options": map[string]bool{"include_usage": true},
+	})
+	return payload
 }
