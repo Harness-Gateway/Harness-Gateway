@@ -8,10 +8,10 @@ import (
 	"os"
 	"time"
 
-	sdk "github.com/github/copilot-sdk/go"
-	"github.com/github/copilot-sdk/go/rpc"
 	"github.com/harness-gateway/harness-gateway/internal/adapters/outbound/prompt"
 	"github.com/harness-gateway/harness-gateway/internal/domain"
+	sdk "github.com/microsoft/copilot-sdk/go/v2"
+	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 )
 
 type Harness struct {
@@ -42,18 +42,10 @@ func (h *Harness) Complete(ctx context.Context, request domain.Request, emit fun
 	if request.Model != "" {
 		model = request.Model
 	}
-	config := &sdk.SessionConfig{
-		Model: model, WorkingDirectory: h.Directory,
-		ConfigDirectory: state, EnableSessionStore: sdk.Bool(false),
-		Streaming: sdk.Bool(true), AvailableTools: []string{},
-		ReasoningEffort:        request.ReasoningEffort,
-		SkipCustomInstructions: sdk.Bool(true),
-		EnableSkills:           sdk.Bool(false), EnableFileHooks: sdk.Bool(false),
-		EnableConfigDiscovery: sdk.Bool(false),
-		InfiniteSessions:      &sdk.InfiniteSessionConfig{Enabled: sdk.Bool(false)},
-		OnPermissionRequest: func(sdk.PermissionRequest, sdk.PermissionInvocation) (rpc.PermissionDecision, error) {
-			return &rpc.PermissionDecisionReject{}, nil
-		},
+	config := sessionOptions(model, h.Directory, state)
+	config.Inference.ReasoningEffort = request.ReasoningEffort
+	config.Permissions.OnRequest = func(sdk.PermissionRequest, sdk.PermissionInvocation) (rpc.PermissionDecision, error) {
+		return &rpc.PermissionDecisionReject{}, nil
 	}
 	if instructions != "" {
 		config.SystemMessage = &sdk.SystemMessageConfig{Mode: "append", Content: instructions}

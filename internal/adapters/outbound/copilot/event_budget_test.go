@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/github/copilot-sdk/go"
-	"github.com/github/copilot-sdk/go/rpc"
+	sdk "github.com/microsoft/copilot-sdk/go/v2"
+	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 )
 
 func budgetFrame(id string) string {
@@ -134,17 +134,16 @@ func TestQueuedEventBudgetCoversBlockedSDKConsumer(t *testing.T) {
 	}()
 	entered := make(chan struct{})
 	var once sync.Once
-	session, err := client.CreateSession(ctx, &sdk.SessionConfig{
-		Streaming: sdk.Bool(true), AvailableTools: []string{}, EnableSessionStore: sdk.Bool(false),
-		OnPermissionRequest: func(sdk.PermissionRequest, sdk.PermissionInvocation) (rpc.PermissionDecision, error) {
-			return &rpc.PermissionDecisionReject{}, nil
-		},
-		OnEvent: func(event sdk.SessionEvent) {
-			once.Do(func() { close(entered) })
-			<-release
-			bridge.events.consumed(event.ID)
-		},
-	})
+	config := sessionOptions("", "", t.TempDir())
+	config.Permissions.OnRequest = func(sdk.PermissionRequest, sdk.PermissionInvocation) (rpc.PermissionDecision, error) {
+		return &rpc.PermissionDecisionReject{}, nil
+	}
+	config.Events.OnEvent = func(event sdk.SessionEvent) {
+		once.Do(func() { close(entered) })
+		<-release
+		bridge.events.consumed(event.ID)
+	}
+	session, err := client.CreateSession(ctx, config)
 	if err != nil {
 		t.Fatal(err)
 	}

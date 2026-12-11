@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/github/copilot-sdk/go"
 	"github.com/harness-gateway/harness-gateway/internal/adapters/inbound/openai"
 	"github.com/harness-gateway/harness-gateway/internal/application"
 	"github.com/harness-gateway/harness-gateway/internal/testutil"
+	sdk "github.com/microsoft/copilot-sdk/go/v2"
 )
 
 func childPID(t *testing.T, marker string) int {
@@ -193,7 +193,7 @@ func TestPrivateBridgeRejectsUnauthenticatedClientAndRecovers(t *testing.T) {
 	if _, err := bufio.NewReader(conn).ReadByte(); !errors.Is(err, io.EOF) {
 		t.Fatalf("unauthorized client was not disconnected: %v", err)
 	}
-	client := sdk.NewClient(&sdk.ClientOptions{Connection: sdk.URIConnection{URL: bridge.listener.Addr().String(), ConnectionToken: bridge.token}})
+	client := sdk.NewClient(&sdk.ClientOptions{Mode: sdk.ModeEmpty, Runtime: bridgeConnection(bridge)})
 	defer client.ForceStop()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

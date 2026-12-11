@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os/exec"
 	"sync"
 
-	sdk "github.com/github/copilot-sdk/go"
-	"github.com/github/copilot-sdk/go/rpc"
 	"github.com/harness-gateway/harness-gateway/internal/buildinfo"
+	sdk "github.com/microsoft/copilot-sdk/go/v2"
+	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 )
 
 // Each operation owns its client/process. Authentication stays in the CLI.
@@ -29,7 +30,7 @@ func (h *Harness) connect(ctx context.Context) (*sdk.Client, *rpc.ServerRPC, *cl
 		return nil, nil, nil, nil, fmt.Errorf("start copilot: %w", err)
 	}
 	client := sdk.NewClient(&sdk.ClientOptions{
-		Connection: sdk.URIConnection{URL: bridge.listener.Addr().String(), ConnectionToken: bridge.token},
+		Mode: sdk.ModeEmpty, Runtime: bridgeConnection(bridge),
 		ClientInfo: &sdk.ClientInfo{ApplicationName: "Harness-Gateway", ApplicationVersion: buildinfo.Version},
 	})
 	// Cancellation only closes our transport. SDK operations may still be
@@ -42,7 +43,7 @@ func (h *Harness) connect(ctx context.Context) (*sdk.Client, *rpc.ServerRPC, *cl
 	stopOnCancel := context.AfterFunc(ctx, func() { _ = bridge.Close() })
 	stop := func() error { stopOnCancel(); return stopClient() }
 	if err := client.Start(ctx); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("start copilot: %w", errors.Join(err, stop()))
+		return nil, nil, nil, nil, fmt.Errorf("start copilot: %w", errors.Join(ctx.Err(), err, stop()))
 	}
 	connection := client.RPC
 	if err := ctx.Err(); err != nil {
@@ -75,4 +76,33 @@ func (h *Harness) Models(ctx context.Context) (ids []string, err error) {
 		}
 	}
 	return ids, nil
+}
+
+func bridgeConnection(bridge *cliBridge) sdk.TCPConnection {
+	return sdk.TCPConnection{Host: "127.0.0.1", Port: bridge.listener.Addr().(*net.TCPAddr).Port, ConnectionToken: bridge.token}
+}
+
+func sessionOptions(model, directory, state string) *sdk.CreateSessionOptions {
+	return &sdk.CreateSessionOptions{
+		Model: model, WorkingDirectory: directory, ConfigDirectory: state,
+		EnableConfigDiscovery: sdk.Bool(false),
+		State: sdk.SessionStateOptions{
+			EnableCrossSessionStore: sdk.Bool(false),
+			InfiniteSessions:        &sdk.InfiniteSessionConfig{Enabled: sdk.Bool(false)},
+		},
+		Events:       sdk.SessionEventOptions{Streaming: sdk.Bool(true)},
+		Tools:        sdk.SessionToolOptions{AvailableTools: []string{}},
+		Instructions: sdk.CreateSessionInstructionOptions{SkipCustomInstructions: sdk.Bool(true)},
+		Skills:       sdk.SessionSkillOptions{Enabled: sdk.Bool(false)},
+		Hooks:        sdk.SessionHookOptions{EnableRepositoryHooks: sdk.Bool(false)},
+	}
+}
+
+// CheckProtocol initializes the CLI without creating a session or running inference.
+func (h *Harness) CheckProtocol(ctx context.Context) error {
+	_, _, _, stop, err := h.connect(ctx)
+	if err != nil {
+		return err
+	}
+	return stop()
 }

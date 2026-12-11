@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/github/copilot-sdk/go"
 	"github.com/harness-gateway/harness-gateway/internal/adapters/inbound/openai"
 	"github.com/harness-gateway/harness-gateway/internal/application"
 	"github.com/harness-gateway/harness-gateway/internal/domain"
 	"github.com/harness-gateway/harness-gateway/internal/testutil"
+	sdk "github.com/microsoft/copilot-sdk/go/v2"
 )
 
 func TestMain(m *testing.M) {
@@ -194,17 +194,30 @@ func fixture(mode string) error {
 			if mode == "startup-crash" {
 				return errors.New("fixture startup crash")
 			}
-			if err := reply(map[string]any{"ok": true, "protocolVersion": 3, "version": "fixture"}); err != nil {
+			version := 4
+			if mode == "protocol-v3" {
+				version = 3
+			}
+			if err := reply(map[string]any{"ok": true, "protocolVersion": version, "version": "fixture"}); err != nil {
 				return err
 			}
 		case "session.create":
+			var groups struct {
+				Inference struct{ ReasoningEffort json.RawMessage }
+				Events    struct{ Streaming bool }
+				Tools     struct{ AvailableTools json.RawMessage }
+				State     struct{ EnableCrossSessionStore json.RawMessage }
+			}
+			if err := json.Unmarshal(data, &struct{ Params any }{Params: &groups}); err != nil {
+				return err
+			}
 			if mode == "create-hold" {
 				continue
 			}
 			if mode == "contract" {
 				var captured struct {
-					Model, ReasoningEffort string
-					SystemMessage          struct{ Content string }
+					Model         string
+					SystemMessage struct{ Content string }
 				}
 				data, err := json.Marshal(request.Params)
 				if err != nil {
@@ -213,7 +226,13 @@ func fixture(mode string) error {
 				if err := json.Unmarshal(data, &captured); err != nil {
 					return err
 				}
-				contract = map[string]any{"model": captured.Model, "reasoning_effort": captured.ReasoningEffort, "instructions": captured.SystemMessage.Content}
+				var effort string
+				if raw := groups.Inference.ReasoningEffort; len(raw) != 0 {
+					if err := json.Unmarshal(raw, &effort); err != nil {
+						return err
+					}
+				}
+				contract = map[string]any{"model": captured.Model, "reasoning_effort": effort, "instructions": captured.SystemMessage.Content}
 			}
 			if mode == "invalid-params" {
 				if err := write(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32602, "message": "private invalid model"}}); err != nil {
@@ -223,12 +242,12 @@ func fixture(mode string) error {
 			}
 			if expected := os.Getenv("HARNESS_GATEWAY_COPILOT_EFFORT"); expected != "" {
 				if expected == "omitted" {
-					if _, exists := request.Params["reasoningEffort"]; exists {
+					if len(groups.Inference.ReasoningEffort) != 0 {
 						return errors.New("reasoning effort default was overridden")
 					}
 				} else {
 					var effort string
-					if err := json.Unmarshal(request.Params["reasoningEffort"], &effort); err != nil || effort != expected {
+					if err := json.Unmarshal(groups.Inference.ReasoningEffort, &effort); err != nil || effort != expected {
 						return fmt.Errorf("wrong reasoning effort: %q", effort)
 					}
 				}
@@ -244,7 +263,7 @@ func fixture(mode string) error {
 			}
 			if record := os.Getenv("HARNESS_GATEWAY_COPILOT_STATE_RECORD"); record != "" {
 				directory := os.Getenv("HARNESS_GATEWAY_COPILOT_PROFILE")
-				if raw := request.Params["configDir"]; len(raw) != 0 {
+				if raw := request.Params["configDirectory"]; len(raw) != 0 {
 					if err := json.Unmarshal(raw, &directory); err != nil {
 						return err
 					}
@@ -266,10 +285,10 @@ func fixture(mode string) error {
 				}
 				continue
 			}
-			if string(request.Params["streaming"]) != "true" || string(request.Params["availableTools"]) != "[]" {
+			if !groups.Events.Streaming || string(groups.Tools.AvailableTools) != "[]" {
 				return errors.New("missing streaming or empty tool allowlist")
 			}
-			if string(request.Params["enableSessionStore"]) != "false" {
+			if string(groups.State.EnableCrossSessionStore) != "false" {
 				return errors.New("shared session store must be disabled")
 			}
 			if strings.HasPrefix(mode, "create-burst") {
@@ -487,7 +506,7 @@ func fixture(mode string) error {
 				return err
 			}
 		case "ping":
-			if err := reply(map[string]any{"ok": true, "protocolVersion": 3}); err != nil {
+			if err := reply(map[string]any{"ok": true, "protocolVersion": 4}); err != nil {
 				return err
 			}
 		case "session.detach":
@@ -793,5 +812,15 @@ func TestReasoningEffort(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestProtocolMismatchReportsCLIAndSDKVersions(t *testing.T) {
+	h, _, _ := testHarness(t, "protocol-v3")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := h.CheckProtocol(ctx)
+	if err == nil || !strings.Contains(err.Error(), "SDK supports versions 4-4") || !strings.Contains(err.Error(), "server reports version 3") {
+		t.Fatalf("unexpected protocol mismatch result: %v", err)
 	}
 }

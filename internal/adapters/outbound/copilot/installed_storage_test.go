@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/github/copilot-sdk/go"
 	"github.com/harness-gateway/harness-gateway/internal/testutil"
+	sdk "github.com/microsoft/copilot-sdk/go/v2"
 )
 
 // Verify the real runtime honors the storage controls used by Complete.
@@ -60,14 +60,10 @@ func TestInstalledCLIIsolatedSessionStorage(t *testing.T) {
 				}
 			}()
 			state := t.TempDir()
-			session, err := client.CreateSession(ctx, &sdk.SessionConfig{
-				Model: "gateway-local-test", ConfigDirectory: state,
-				EnableSessionStore: sdk.Bool(false), Streaming: sdk.Bool(true),
-				AvailableTools: []string{}, SkipCustomInstructions: sdk.Bool(true),
-				EnableConfigDiscovery: sdk.Bool(false), EnableSkills: sdk.Bool(false), EnableFileHooks: sdk.Bool(false),
-				InfiniteSessions: &sdk.InfiniteSessionConfig{Enabled: sdk.Bool(false)},
-				Provider:         &sdk.ProviderConfig{Type: "openai", BaseURL: server.URL + "/v1"},
-			})
+			config := sessionOptions("local/gateway-local-test", h.Directory, state)
+			config.Inference.Providers = []sdk.NamedProviderConfig{{Name: "local", Type: "openai", BaseURL: server.URL + "/v1"}}
+			config.Inference.Models = []sdk.ProviderModelConfig{{Provider: "local", ID: "gateway-local-test"}}
+			session, err := client.CreateSession(ctx, config)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -88,6 +84,8 @@ func TestInstalledCLIIsolatedSessionStorage(t *testing.T) {
 			}()
 			select {
 			case <-ready:
+			case err := <-completed:
+				t.Fatalf("completion ended before the first delta: %v", err)
 			case <-ctx.Done():
 				t.Fatal("runtime did not stream from the local provider")
 			}

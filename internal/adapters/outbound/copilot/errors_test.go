@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/github/copilot-sdk/go"
 	"github.com/harness-gateway/harness-gateway/internal/domain"
+	sdk "github.com/microsoft/copilot-sdk/go/v2"
 )
 
 func TestStructuredCompletionErrors(t *testing.T) {
