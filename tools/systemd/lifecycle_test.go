@@ -311,6 +311,9 @@ exec "$target-real" "$@"
 			{previous, os.Getenv("HARNESS_GATEWAY_SYSTEMD_PREVIOUS_COPILOT")},
 			{candidate, os.Getenv("HARNESS_GATEWAY_SYSTEMD_COPILOT")},
 		} {
+			// These intentionally rapid fixture restarts must not consume
+			// the service's start-limit budget for the lifecycle tests below.
+			ctl("reset-failed", "harness-gateway.service")
 			replace(pair[1], paths["copilot"]+"-real")
 			replace(pair[0], paths["gateway"])
 			command(paths["gateway"], "service", "restart")

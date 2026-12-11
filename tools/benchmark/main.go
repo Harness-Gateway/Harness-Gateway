@@ -132,11 +132,13 @@ func summarize(samples []sample) []group {
 				g.Success++
 				durations = append(durations, s.Duration)
 				first = append(first, *s.FirstText)
-				if s.EndToEndTPS == nil {
+				if s.Usage == nil || s.Usage.OutputTokens <= 0 {
 					g.MissingUsage++
 					continue
 				}
-				tps = append(tps, *s.EndToEndTPS)
+				if s.EndToEndTPS != nil {
+					tps = append(tps, *s.EndToEndTPS)
+				}
 				g.OutputTokens += s.Usage.OutputTokens
 				seconds += s.Duration
 			}
@@ -266,7 +268,7 @@ func measure(ctx context.Context, provider, route string, round int, warmup bool
 		if errors.As(err, &failure) {
 			s.HTTPStatus = failure.status
 		}
-	} else if result.Usage != nil && result.Usage.OutputTokens > 0 {
+	} else if s.Duration > 0 && result.Usage != nil && result.Usage.OutputTokens > 0 {
 		tps := float64(result.Usage.OutputTokens) / s.Duration
 		s.EndToEndTPS = &tps
 	}
