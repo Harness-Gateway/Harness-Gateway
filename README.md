@@ -802,17 +802,15 @@ overhead, other requests, and CLI processes also consume memory.
 
 ## Develop
 
-CI reproduces the complete gateway OpenAPI projection from a compressed,
-checksum-pinned official upstream input on all three OSes, then regenerates Go
-types and checks for drift. See [upstream input and reproduction instructions](tools/project-openapi/testdata/README.md).
+Run the contributor checks from the repository root.
 
 ```bash
-go fmt ./...
-go vet ./...
-go test ./...
-go test -race -p 1 ./...
-go build ./cmd/harness-gateway
+go run ./tools/check
+go build ./...
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for individual CI commands and
+authenticated acceptance. The OpenAPI check uses the [pinned upstream snapshot](tools/project-openapi/testdata/README.md).
 
 Go tests use fake harnesses and Go subprocess protocol fixtures, with no upstream
 calls. Copilot tests cover crashes, startup and session errors, duplicate messages,
