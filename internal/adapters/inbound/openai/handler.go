@@ -18,6 +18,7 @@ import (
 
 	"github.com/harness-gateway/harness-gateway/internal/application"
 	"github.com/harness-gateway/harness-gateway/internal/domain"
+	"github.com/harness-gateway/harness-gateway/internal/phasetime"
 )
 
 const maxRequestBytes = 1024 * 1024
@@ -37,6 +38,11 @@ type Handler struct {
 }
 
 func New(gateway *application.Gateway, timeout time.Duration, logger *slog.Logger) http.Handler {
+	return NewWithPhaseTiming(gateway, timeout, logger, false)
+}
+
+// NewWithPhaseTiming optionally adds phase durations to completion logs.
+func NewWithPhaseTiming(gateway *application.Gateway, timeout time.Duration, logger *slog.Logger, phaseTiming bool) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -51,7 +57,7 @@ func New(gateway *application.Gateway, timeout time.Duration, logger *slog.Logge
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Unknown endpoint", "invalid_request_error", "not_found", nil)
 	})
-	return observeRequests(logger, protectLocalRequests(mux))
+	return observeRequests(logger, protectLocalRequests(mux), phaseTiming)
 }
 
 func registerAPI(mux *http.ServeMux, method, path string, handler http.HandlerFunc) {
@@ -198,6 +204,7 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 		if observed.firstText == nil {
 			latency := time.Since(observed.started)
 			observed.firstText = &latency
+			phasetime.FromContext(ctx).FirstText()
 		}
 		size += len(delta)
 		if size > maxResponseBytes {

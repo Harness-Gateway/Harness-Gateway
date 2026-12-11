@@ -231,13 +231,16 @@ narrow terminals, executable paths move below their rows without being clipped.
 The panel also shows working directory, concurrency, and timeout, and appears
 after the listener binds successfully.
 
-Startup queries each enabled executable with `--version` (Copilot also receives
+The gateway starts serving as soon as the listener binds. Startup queries each
+enabled executable with `--version` (Copilot also receives
 `--no-auto-update` to match the runtime used for requests). Checks run in parallel,
 are capped at two seconds each, and capture at most 4 KiB of output. Failed or
 unrecognized version checks show `unavailable` and log a warning; they do not
 prevent startup. Model settings show `CLI default` when no override was supplied.
 Startup does not run inference or probe account authentication. Structured startup
-logs include a `harness_versions` object for log collectors.
+logs include a `harness_versions` object for log collectors. The terminal panel
+and startup log appear after the bounded version queries so they can include
+the complete harness and build identity.
 
 Colors follow terminal detection and are disabled by `NO_COLOR=1` or `TERM=dumb`.
 Redirected output retains structured text logs. Use JSON logs for services or
@@ -265,6 +268,12 @@ logs). The summary records contain no prompt or response content.
 Zero elapsed time is a valid timing value on coarse platform clocks. Recorded
 failures retain their classification if the request context is canceled later;
 a response-write failure takes precedence if sending an error response fails.
+
+For foreground performance diagnostics, pass `--phase-timing --log-format json`.
+Completion summaries include `phases_ns` for CLI launch and handshake, session
+creation, submission to first text, and cleanup when those phases occur. See the
+[installed benchmark](tools/benchmark/README.md#mixed-provider-load-against-an-installed-gateway)
+for collecting these timings by request ID.
 
 ## Diagnostics
 

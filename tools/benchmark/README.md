@@ -52,14 +52,58 @@ measured batch wall time. On Linux, pass `-installed-pid PID` to sample gateway
 and combined descendant RSS every 100 ms. Short-lived processes can be missed,
 and combined RSS can count shared pages more than once.
 
+For phase timing, run a separate installed gateway with `--phase-timing
+--log-format json` and redirect stderr to a fresh per-invocation file. Pass that
+file with `-phase-log`. The benchmark joins completion phase durations to its
+HTTP request IDs and writes `phases.json` with the gateway build, reported CLI
+versions, per-request durations in nanoseconds, and distributions in seconds.
+The phase clocks measure process launch through CLI handshake, session creation,
+submission to the first nonempty text, and request-owned cleanup. For Copilot,
+submission includes scheduling the send goroutine. Rejected requests start no
+backend phases. Failed or canceled requests may report only the phases reached.
+
+```bash
+go build -o /tmp/hg-benchmark ./tools/benchmark
+work=$(mktemp -d)
+launch=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+harness-gateway --listen 127.0.0.1:8790 --directory "$work" --concurrency 2 \
+  --phase-timing --log-format json 2>"$work/gateway.jsonl" &
+gateway_pid=$!
+trap 'kill "$gateway_pid" 2>/dev/null; wait "$gateway_pid" 2>/dev/null' EXIT
+/tmp/hg-benchmark -live -installed-url http://127.0.0.1:8790 \
+  -installed-launch-time "$launch" -installed-pid "$gateway_pid" \
+  -phase-log "$work/gateway.jsonl" -model gpt-6.1-sol -reasoning-effort low \
+  -parallel 4 -samples 10 -output-dir "$work/results"
+```
+
+This Linux example timestamps a new process just before launch and polls
+`/health` every 10 ms until it succeeds. `launch_to_health_observed_seconds`
+includes the time until the benchmark can observe the listener. Avoid building
+the benchmark between launch and measurement. When targeting a gateway that
+is already running, omit `-installed-launch-time`. `health_probe_seconds`
+records the wait for a successful health probe when phase logging or a launch
+timestamp is supplied.
+
+For a capacity comparison, restart the gateway for each run. First hold capacity
+at 2 and offer 1, 2, and 4 concurrent requests. Then set capacity to each offered
+concurrency. Keep the executable, CLI versions, native model, fixed prompt,
+sample count, and reasoning setting constant. Vary reasoning effort in a
+separate run at a fixed capacity and load. Compare first-text median and p95
+alongside TPS, successful requests, HTTP 429s, other failures, and gateway and
+combined CLI descendant peak RSS.
+
 ## Metrics and evidence
 
 `samples.jsonl` retains every request, including warmups, with timestamps, total
 wall duration, first/last nonempty assistant-text arrival, provider usage, finish
-reason, text bytes/chunk count and a text SHA256. Prompt and CLI/build provenance
-are in `metadata.json`. `gateway.log` contains request diagnostics.
-`summary.json` is updated after every completed sample; `result.json` records
-completion/failure. Failed requests stop the direct/HTTP comparison. Installed mode records the full batch workload. Failed requests never contribute tokens.
+reason, text bytes/chunk count and a text SHA-256. The fixed prompt is identified
+by SHA-256 in `metadata.json`. The direct/HTTP runner writes `gateway.log` and
+records CLI and build provenance in `metadata.json`. Installed runs with phase
+logging record this provenance in `phases.json`. The direct/HTTP runner updates
+`summary.json` after every completed sample, and installed runs write it after
+the workload. `result.json` records the run outcome. Failed requests stop the
+direct/HTTP comparison. Installed mode records the full batch, and failed
+requests never contribute tokens.
 
 End-to-end TPS is **provider-reported output tokens / full request seconds**.
 Duration includes CLI startup, inference, and cleanup through direct completion
@@ -73,9 +117,10 @@ decoding TPS. Provider-owned system prompts/context and accounting can differ ev
 for the same native model name. Compare each provider's two paths before drawing
 cross-provider conclusions.
 
-Summaries report per-request median/min/max and nearest-rank p95. Aggregate TPS is
-total output tokens / total successful measured request time, excluding warmups
-and between-request gaps. With ten samples, nearest-rank p95 is the maximum;
+Summaries report per-request median/min/max and nearest-rank p95. Per-group
+aggregate TPS divides output tokens by successful measured request time.
+Installed aggregate TPS divides output tokens by measured batch wall time. Both
+exclude warmups and between-batch gaps. With ten samples, nearest-rank p95 is the maximum;
 it is descriptive and does not establish a reliable production tail bound.
 Remote service variability prevents a small live direct/HTTP difference from
 establishing gateway overhead or statistical equivalence.

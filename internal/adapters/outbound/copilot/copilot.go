@@ -10,6 +10,7 @@ import (
 
 	"github.com/harness-gateway/harness-gateway/internal/adapters/outbound/prompt"
 	"github.com/harness-gateway/harness-gateway/internal/domain"
+	"github.com/harness-gateway/harness-gateway/internal/phasetime"
 	sdk "github.com/microsoft/copilot-sdk/go/v2"
 	"github.com/microsoft/copilot-sdk/go/v2/rpc"
 )
@@ -21,6 +22,8 @@ type Harness struct {
 }
 
 func (h *Harness) Complete(ctx context.Context, request domain.Request, emit func(string) error) (result domain.Result, err error) {
+	timing := phasetime.FromContext(ctx)
+	defer timing.FinishCleanup()
 	// Cancellation/crashes can make session.delete impossible. Keep all session
 	// state in an owned directory, removed only after the CLI has been stopped.
 	state, err := os.MkdirTemp("", "harness-gateway-copilot-")
@@ -28,15 +31,21 @@ func (h *Harness) Complete(ctx context.Context, request domain.Request, emit fun
 		return result, fmt.Errorf("create copilot state directory: %w", err)
 	}
 	defer func() {
+		timing.StartCleanup()
 		if cleanupErr := os.RemoveAll(state); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove copilot state directory: %w", cleanupErr))
 		}
 	}()
+	endHandshake := timing.Begin("cli_handshake")
 	client, connection, bridge, stop, err := h.connect(ctx)
+	endHandshake()
 	if err != nil {
 		return result, err
 	}
-	defer func() { err = errors.Join(err, stop()) }()
+	defer func() {
+		timing.StartCleanup()
+		err = errors.Join(err, stop())
+	}()
 	instructions, input := prompt.Build(request.Messages)
 	model := h.Model
 	if request.Model != "" {
@@ -53,7 +62,9 @@ func (h *Harness) Complete(ctx context.Context, request domain.Request, emit fun
 	events := make(chan sdk.SessionEvent, 64)
 	eventCtx, stopEvents := context.WithCancel(ctx)
 	defer stopEvents()
+	endSession := timing.Begin("session_creation")
 	session, err := client.CreateSession(ctx, config)
+	endSession()
 	if err != nil {
 		return result, classifyRequestError(fmt.Errorf("create copilot session: %w", err))
 	}
@@ -114,12 +125,14 @@ func (h *Harness) Complete(ctx context.Context, request domain.Request, emit fun
 	sendCtx, cancelSend := context.WithCancel(ctx)
 	sendResult := make(chan error, 1)
 	sendDone := make(chan struct{})
+	timing.Submitted()
 	go func() {
 		defer close(sendDone)
 		_, err := session.Send(sendCtx, sdk.MessageOptions{Prompt: input})
 		sendResult <- err
 	}()
 	defer func() {
+		timing.StartCleanup()
 		stopEvents()
 		cancelSend()
 		if sendResult != nil {

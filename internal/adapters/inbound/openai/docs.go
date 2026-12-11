@@ -3,8 +3,10 @@ package openai
 import (
 	"bytes"
 	_ "embed"
-	"html/template"
+	"fmt"
+	"html"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/harness-gateway/harness-gateway/api"
@@ -31,13 +33,12 @@ var playgroundCSS []byte
 //go:embed playground/app.js
 var playgroundJS []byte
 
-var playgroundTemplate = template.Must(template.New("playground").Parse(playgroundHTML))
-
 func registerDocs(mux *http.ServeMux, aliases []string) {
-	var playground bytes.Buffer
-	if err := playgroundTemplate.Execute(&playground, aliases); err != nil {
-		panic(err)
+	var options strings.Builder
+	for _, alias := range aliases {
+		fmt.Fprintf(&options, `<option value="%[1]s">%[1]s</option>`, html.EscapeString(alias))
 	}
+	playground := strings.Replace(playgroundHTML, "<!-- configured aliases -->", options.String(), 1)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		if err := setWriteDeadline(w); err != nil {
 			return
@@ -51,7 +52,7 @@ func registerDocs(mux *http.ServeMux, aliases []string) {
 	}{
 		"/playground/style.css":         {playgroundCSS, "text/css; charset=utf-8", false},
 		"/playground/app.js":            {playgroundJS, "text/javascript; charset=utf-8", false},
-		"/playground":                   {playground.Bytes(), "text/html; charset=utf-8", false},
+		"/playground":                   {[]byte(playground), "text/html; charset=utf-8", false},
 		"/docs":                         {docsHTML, "text/html; charset=utf-8", false},
 		"/docs/":                        {docsHTML, "text/html; charset=utf-8", false},
 		"/docs/init.js":                 {docsInit, "text/javascript; charset=utf-8", false},

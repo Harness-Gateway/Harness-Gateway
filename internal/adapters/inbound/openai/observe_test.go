@@ -261,7 +261,7 @@ func TestZeroFirstTextLatencyIsStillPresent(t *testing.T) {
 		// Presence must not depend on the numeric latency value.
 		w.(*observedResponse).firstText = ptr(time.Duration(0))
 		w.WriteHeader(http.StatusOK)
-	}))
+	}), false)
 	h.ServeHTTP(httptest.NewRecorder(), localRequest("POST", "/v1/chat/completions", nil))
 	records := readRequestLogs(t, &logs)
 	latency, present := records[0]["time_to_first_text"].(float64)

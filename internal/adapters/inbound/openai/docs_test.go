@@ -96,6 +96,25 @@ func TestDocumentationRoutes(t *testing.T) {
 	}
 }
 
+func TestPlaygroundEscapesConfiguredAliases(t *testing.T) {
+	const alias = `x"><img src=/unexpected>`
+	backend := application.Backend{
+		Model: application.Model{ID: alias, Provider: "fixture"},
+		Harness: harnessFunc(func(context.Context, domain.Request, func(string) error) (domain.Result, error) {
+			t.Fatal("rendering the playground started a harness")
+			return domain.Result{}, nil
+		}),
+	}
+	h := New(application.New([]application.Backend{backend}, 1), time.Second, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, localRequest(http.MethodGet, "/playground", nil))
+	body := w.Body.String()
+	if w.Code != http.StatusOK || strings.Contains(body, alias) ||
+		!strings.Contains(body, `<option value="x&#34;&gt;&lt;img src=/unexpected&gt;">`) {
+		t.Fatalf("playground did not escape the configured alias: HTTP %d %s", w.Code, body)
+	}
+}
+
 func TestPinnedScalarBundle(t *testing.T) {
 	const want = "ab654f973a5e5aa5ba0cb0f53635db8c9b2a0f3b454a613238c4fa223b2046e2"
 	if got := fmt.Sprintf("%x", sha256.Sum256(scalarJS)); got != want {

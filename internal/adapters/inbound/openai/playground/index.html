@@ -18,7 +18,7 @@
     <form id="chat">
       <label for="model">Model</label>
       <div class="model-row">
-        <select id="model" required>{{range .}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+        <select id="model" required><!-- configured aliases --></select>
         <button id="discover" type="button">Load native models</button>
       </div>
       <p id="catalog-status" role="status"></p>

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,7 +89,7 @@ func TestMeasurementThroughProductionSSE(t *testing.T) {
 	server := fixtureServer(false)
 	defer server.Close()
 	s := measure(context.Background(), "codex", "http", 1, false, func(ctx context.Context, emit func(string) error) (domain.Result, error) {
-		return httpComplete(ctx, server.Client(), server.URL, fixturePayload, emit)
+		return httpComplete(ctx, server.Client(), server.URL, fixturePayload, emit, nil)
 	})
 	if s.Error != "" || s.FirstText == nil || s.LastText == nil || s.Usage == nil || s.EndToEndTPS == nil {
 		t.Fatalf("incomplete measurement: %+v", s)
@@ -121,7 +122,7 @@ func TestStreamFailuresCannotProduceTPS(t *testing.T) {
 	server := fixtureServer(true)
 	defer server.Close()
 	s := measure(context.Background(), "codex", "http", 1, false, func(ctx context.Context, emit func(string) error) (domain.Result, error) {
-		return httpComplete(ctx, server.Client(), server.URL, fixturePayload, emit)
+		return httpComplete(ctx, server.Client(), server.URL, fixturePayload, emit, nil)
 	})
 	if s.Error == "" || s.EndToEndTPS != nil || s.FirstText == nil {
 		t.Fatalf("error after text became a TPS result: %+v", s)
@@ -173,7 +174,7 @@ func BenchmarkTransport(b *testing.B) {
 			}
 			if route == "http" {
 				complete = func(ctx context.Context, emit func(string) error) (domain.Result, error) {
-					return httpComplete(ctx, server.Client(), server.URL, fixturePayload, emit)
+					return httpComplete(ctx, server.Client(), server.URL, fixturePayload, emit, nil)
 				}
 			}
 			b.ReportAllocs()
@@ -199,7 +200,21 @@ func TestMissingUsageRetainsLatencyWithoutTPS(t *testing.T) {
 }
 
 func TestInstalledBenchmarkRetainsMixedLoadAndOverload(t *testing.T) {
+	logFile, err := os.Create(filepath.Join(t.TempDir(), "gateway.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	logger := slog.New(slog.NewJSONHandler(logFile, nil))
+	logger.Info("Harness-Gateway listening", "build", "fixture", "harness_versions", map[string]string{"codex": "0.0.0", "copilot": "0.0.0"})
+	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			fmt.Fprint(w, `{"status":"ok"}`)
+			return
+		}
+		id := fmt.Sprintf("fixture-%d", requests.Add(1))
+		w.Header().Set("X-Request-ID", id)
 		var request struct{ Model string }
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
@@ -207,15 +222,35 @@ func TestInstalledBenchmarkRetainsMixedLoadAndOverload(t *testing.T) {
 			return
 		}
 		if request.Model == "copilot/test" {
+			logger.Info("completion finished", "request_id", id)
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
+		logger.Info("completion finished", "request_id", id, "phases_ns", map[string]time.Duration{
+			"cli_handshake": time.Millisecond, "session_creation": 2 * time.Millisecond,
+			"submission_to_first_text": 3 * time.Millisecond, "cleanup": 0,
+		})
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":3}}\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
 	out := filepath.Join(t.TempDir(), "output")
-	if err := runInstalled(t.Context(), server.URL, out, "test", "low", 2, 1, 4, 0, time.Second); err != nil {
+	if err := runInstalled(t.Context(), server.URL, out, "test", "low", 2, 1, 4, 0, time.Second, installedPhaseConfig{log: logFile.Name(), launched: time.Now()}); err != nil {
 		t.Fatal(err)
+	}
+	phases, err := os.ReadFile(filepath.Join(out, "phases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var timing struct {
+		Build   string `json:"gateway_build"`
+		Samples []struct {
+			RequestID string `json:"request_id"`
+		}
+		Distributions map[string]map[string]distribution `json:"distributions_seconds"`
+	}
+	if err := json.Unmarshal(phases, &timing); err != nil || timing.Build != "fixture" || len(timing.Samples) != 3 ||
+		timing.Distributions["codex"]["session_creation"].Median != .002 {
+		t.Fatalf("unexpected correlated phases: %s, %v", phases, err)
 	}
 	data, err := os.ReadFile(filepath.Join(out, "summary.json"))
 	if err != nil {

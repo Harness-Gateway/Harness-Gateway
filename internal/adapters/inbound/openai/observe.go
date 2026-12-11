@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/harness-gateway/harness-gateway/internal/phasetime"
 )
 
 // The observer stays outside origin protection so denied requests and invalid
 // methods receive the same correlation ID and final record as admitted work.
-func observeRequests(logger *slog.Logger, next http.Handler) http.Handler {
+func observeRequests(logger *slog.Logger, next http.Handler, phaseTiming bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var event string
 		switch r.URL.Path {
@@ -23,6 +25,12 @@ func observeRequests(logger *slog.Logger, next http.Handler) http.Handler {
 			return
 		}
 		observed := &observedResponse{ResponseWriter: w, id: newID(), started: time.Now(), outcome: "success"}
+		var timing *phasetime.Timing
+		if phaseTiming && r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions" {
+			ctx, recorder := phasetime.WithContext(r.Context())
+			timing = recorder
+			r = r.WithContext(ctx)
+		}
 		w.Header().Set("X-Request-ID", observed.id)
 		returned := false
 		defer func() {
@@ -51,6 +59,9 @@ func observeRequests(logger *slog.Logger, next http.Handler) http.Handler {
 			}
 			if observed.firstText != nil {
 				args = append(args, "time_to_first_text", *observed.firstText)
+			}
+			if phases := timing.Durations(); len(phases) > 0 {
+				args = append(args, "phases_ns", phases)
 			}
 			logger.InfoContext(r.Context(), event, args...)
 		}()

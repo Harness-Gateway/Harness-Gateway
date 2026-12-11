@@ -56,6 +56,7 @@ type sample struct {
 	TextChunks   int           `json:"text_chunks"`
 	TextSHA256   string        `json:"text_sha256"`
 	FinishReason string        `json:"finish_reason,omitempty"`
+	RequestID    string        `json:"request_id,omitempty"`
 	HTTPStatus   int           `json:"http_status,omitempty"`
 	Error        string        `json:"error,omitempty"`
 	started      time.Time
@@ -190,7 +191,7 @@ func readStream(body io.Reader, emit func(string) error) (domain.Result, error) 
 			return false, err
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
-			return false, fmt.Errorf("SSE error: %s", event.Error)
+			return false, errors.New("gateway returned an SSE error")
 		}
 		for _, choice := range event.Choices {
 			if err := emit(choice.Delta.Content); err != nil {
@@ -223,14 +224,11 @@ func readStream(body io.Reader, emit func(string) error) (domain.Result, error) 
 	return result, io.ErrUnexpectedEOF
 }
 
-type httpFailure struct {
-	status int
-	body   []byte
-}
+type httpFailure struct{ status int }
 
-func (e *httpFailure) Error() string { return fmt.Sprintf("HTTP %d: %s", e.status, e.body) }
+func (e *httpFailure) Error() string { return fmt.Sprintf("HTTP %d", e.status) }
 
-func httpComplete(ctx context.Context, client *http.Client, url string, payload []byte, emit func(string) error) (domain.Result, error) {
+func httpComplete(ctx context.Context, client *http.Client, url string, payload []byte, emit func(string) error, requestID *string) (domain.Result, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/v1/chat/completions", bytes.NewReader(payload))
 	if err != nil {
 		return domain.Result{}, err
@@ -241,9 +239,12 @@ func httpComplete(ctx context.Context, client *http.Client, url string, payload 
 		return domain.Result{}, err
 	}
 	defer res.Body.Close()
+	if requestID != nil {
+		*requestID = res.Header.Get("X-Request-ID")
+	}
 	if res.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-		return domain.Result{}, &httpFailure{status: res.StatusCode, body: body}
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		return domain.Result{}, &httpFailure{status: res.StatusCode}
 	}
 	return readStream(res.Body, emit)
 }
@@ -330,11 +331,23 @@ func main() {
 	output := flag.String("output-dir", "", "required: new directory for metadata, samples and summaries")
 	installed := flag.String("installed-url", "", "loopback URL of a separately started installed gateway; run mixed-provider load")
 	installedPID := flag.Int("installed-pid", 0, "optional Linux gateway PID for peak RSS sampling")
+	phaseLog := flag.String("phase-log", "", "optional JSON log of the installed gateway started with --phase-timing")
+	launchTime := flag.String("installed-launch-time", "", "optional gateway launch timestamp in RFC3339Nano for time to /health")
 	parallel := flag.Int("parallel", 1, "concurrent requests in installed mode (1..4)")
 	flag.Parse()
-	if !*live || *output == "" || *model == "" || *count < 1 || *count > 100 || *warmups < 0 || *warmups > 10 || *timeout <= 0 || *parallel < 1 || *parallel > 4 || *installedPID < 0 || (*installedPID != 0 && (*installed == "" || runtime.GOOS != "linux")) || (*installed == "" && *parallel != 1) || flag.NArg() != 0 {
+	if !*live || *output == "" || *model == "" || *count < 1 || *count > 100 || *warmups < 0 || *warmups > 10 || *timeout <= 0 || *parallel < 1 || *parallel > 4 || *installedPID < 0 || (*installedPID != 0 && (*installed == "" || runtime.GOOS != "linux")) || (*installed == "" && (*parallel != 1 || *phaseLog != "" || *launchTime != "")) || flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "require -live, -output-dir NEW_DIRECTORY, nonempty -model, samples 1..100, warmups 0..10, positive timeout, and no positional arguments")
 		os.Exit(2)
+	}
+	var phase installedPhaseConfig
+	phase.log = *phaseLog
+	if *launchTime != "" {
+		var err error
+		phase.launched, err = time.Parse(time.RFC3339Nano, *launchTime)
+		if err != nil || phase.launched.After(time.Now()) {
+			fmt.Fprintln(os.Stderr, "-installed-launch-time must be an RFC3339Nano timestamp at or before now")
+			os.Exit(2)
+		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -342,7 +355,7 @@ func main() {
 	if *installed == "" {
 		err = run(ctx, *output, *model, *effort, *count, *warmups, *timeout)
 	} else {
-		err = runInstalled(ctx, *installed, *output, *model, *effort, *count, *warmups, *parallel, *installedPID, *timeout)
+		err = runInstalled(ctx, *installed, *output, *model, *effort, *count, *warmups, *parallel, *installedPID, *timeout, phase)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -383,7 +396,7 @@ func run(ctx context.Context, output, model, effort string, count, warmups int, 
 	}
 	defer os.RemoveAll(directory)
 	build, _ := debug.ReadBuildInfo()
-	metadata := map[string]any{"started": time.Now().UTC(), "go_version": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH, "logical_cpus": runtime.NumCPU(), "build": build, "cli_paths": paths, "cli_versions": versions, "model": model, "reasoning_effort": effort, "prompt": benchmarkPrompt, "samples_per_group": count, "warmups_per_group": warmups, "timeout_seconds": timeout.Seconds(), "concurrency": 1, "baseline": "same provider adapters and per-request CLI protocols, bypassing application/HTTP; not interactive CLI mode", "http": "in-process production handler over numeric loopback TCP/SSE; service and installed binary not used", "tps_definition": "provider output-token usage / full request wall seconds, including CLI startup, inference and cleanup; may include reasoning tokens; not visible-text decoding TPS", "p95_definition": "nearest rank, descriptive only; small sample sizes have weak tail precision"}
+	metadata := map[string]any{"started": time.Now().UTC(), "go_version": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH, "logical_cpus": runtime.NumCPU(), "build": build, "cli_paths": paths, "cli_versions": versions, "model": model, "reasoning_effort": effort, "prompt_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(benchmarkPrompt))), "samples_per_group": count, "warmups_per_group": warmups, "timeout_seconds": timeout.Seconds(), "concurrency": 1, "baseline": "same provider adapters and per-request CLI protocols, bypassing application/HTTP; not interactive CLI mode", "http": "in-process production handler over numeric loopback TCP/SSE; service and installed binary not used", "tps_definition": "provider output-token usage / full request wall seconds, including CLI startup, inference and cleanup; may include reasoning tokens; not visible-text decoding TPS", "p95_definition": "nearest rank, descriptive only; small sample sizes have weak tail precision"}
 	if err := saveJSON(filepath.Join(output, "metadata.json"), metadata); err != nil {
 		return err
 	}
@@ -429,7 +442,7 @@ func run(ctx context.Context, output, model, effort string, count, warmups int, 
 			}
 			if route == "http" {
 				complete = func(ctx context.Context, emit func(string) error) (domain.Result, error) {
-					return httpComplete(ctx, client, server.URL, payload, emit)
+					return httpComplete(ctx, client, server.URL, payload, emit, nil)
 				}
 			}
 			rctx, cancel := context.WithTimeout(ctx, timeout)
@@ -455,7 +468,7 @@ func run(ctx context.Context, output, model, effort string, count, warmups int, 
 }
 
 // runInstalled uses only numeric loopback and never follows redirects.
-func runInstalled(ctx context.Context, address, output, model, effort string, count, warmups, parallel, installedPID int, timeout time.Duration) (runErr error) {
+func runInstalled(ctx context.Context, address, output, model, effort string, count, warmups, parallel, installedPID int, timeout time.Duration, phases installedPhaseConfig) (runErr error) {
 	target, err := url.Parse(address)
 	if err != nil || target.Scheme != "http" || target.User != nil || target.RawQuery != "" ||
 		target.Fragment != "" || target.ForceQuery || (target.Path != "" && target.Path != "/") ||
@@ -481,17 +494,28 @@ func runInstalled(ctx context.Context, address, output, model, effort string, co
 		defer resourceSummary()
 	}
 	address = strings.TrimSuffix(target.String(), "/")
-	if err := saveJSON(filepath.Join(output, "metadata.json"), map[string]any{
-		"target": address, "parallel": parallel, "samples_per_provider": count, "gateway_pid": installedPID,
-		"warmups_per_provider": warmups, "model": model, "reasoning_effort": effort,
-		"prompt": benchmarkPrompt, "timeout": timeout.String(), "started": time.Now().UTC(),
-	}); err != nil {
-		return err
-	}
 	client := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	defer client.CloseIdleConnections()
+	metadata := map[string]any{
+		"target": address, "parallel": parallel, "samples_per_provider": count, "gateway_pid": installedPID,
+		"warmups_per_provider": warmups, "model": model, "reasoning_effort": effort,
+		"prompt_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(benchmarkPrompt))), "timeout": timeout.String(), "started": time.Now().UTC(),
+	}
+	if !phases.launched.IsZero() || phases.log != "" {
+		probe, sinceLaunch, err := waitInstalledHealth(ctx, client, address, phases.launched)
+		if err != nil {
+			return err
+		}
+		metadata["health_probe_seconds"] = probe.Seconds()
+		if !phases.launched.IsZero() {
+			metadata["launch_to_health_observed_seconds"] = sinceLaunch.Seconds()
+		}
+	}
+	if err := saveJSON(filepath.Join(output, "metadata.json"), metadata); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(filepath.Join(output, "samples.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -517,9 +541,11 @@ func runInstalled(ctx context.Context, address, output, model, effort string, co
 					provider := []string{"codex", "copilot"}[index%2]
 					rctx, cancel := context.WithTimeout(ctx, timeout)
 					defer cancel()
+					var requestID string
 					batch[i] = measure(rctx, provider, "http", index/2+1, phase.warmup, func(ctx context.Context, emit func(string) error) (domain.Result, error) {
-						return httpComplete(ctx, client, address, completionPayload(provider, model, effort), emit)
+						return httpComplete(ctx, client, address, completionPayload(provider, model, effort), emit, &requestID)
 					})
+					batch[i].RequestID = requestID
 				})
 			}
 			group.Wait()
@@ -535,15 +561,24 @@ func runInstalled(ctx context.Context, address, output, model, effort string, co
 		}
 	}
 	var groups []group
-	var tokens, success int
+	var tokens, success, busy, failures int
+	var firstText []float64
 	for _, g := range summarize(samples) {
 		if g.Route == "http" {
 			groups = append(groups, g)
 			tokens += g.OutputTokens
 			success += g.Success
+			busy += g.Busy
+			failures += g.Failures - g.Busy
+		}
+	}
+	for _, sample := range samples {
+		if !sample.Warmup && sample.Error == "" {
+			firstText = append(firstText, *sample.FirstText)
 		}
 	}
 	summary := map[string]any{
+		"success": success, "http_429": busy, "failures_excluding_429": failures, "first_text_seconds": describe(firstText),
 		"providers": groups, "measured_batch_seconds": elapsed.Seconds(),
 	}
 	if tokens > 0 && elapsed > 0 {
@@ -554,6 +589,11 @@ func runInstalled(ctx context.Context, address, output, model, effort string, co
 	}
 	if err := saveJSON(filepath.Join(output, "summary.json"), summary); err != nil {
 		return err
+	}
+	if phases.log != "" {
+		if err := saveInstalledPhases(ctx, phases.log, output, samples); err != nil {
+			return err
+		}
 	}
 	if success == 0 {
 		return errors.New("all measured completions failed; see retained samples")

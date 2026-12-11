@@ -10,6 +10,7 @@ import (
 
 	"github.com/harness-gateway/harness-gateway/internal/adapters/outbound/prompt"
 	"github.com/harness-gateway/harness-gateway/internal/domain"
+	"github.com/harness-gateway/harness-gateway/internal/phasetime"
 )
 
 type Harness struct {
@@ -47,11 +48,18 @@ type connection struct {
 // Complete owns one ephemeral app-server process, so unrelated HTTP requests
 // cannot share conversation state. Authentication and model defaults remain the CLI's.
 func (h *Harness) Complete(ctx context.Context, request domain.Request, emit func(string) error) (result domain.Result, err error) {
+	timing := phasetime.FromContext(ctx)
+	defer timing.FinishCleanup()
+	endHandshake := timing.Begin("cli_handshake")
 	c, stop, err := h.connect(ctx)
+	endHandshake()
 	if err != nil {
 		return result, err
 	}
-	defer func() { err = errors.Join(err, stop()) }()
+	defer func() {
+		timing.StartCleanup()
+		err = errors.Join(err, stop())
+	}()
 	instructions, input := prompt.Build(request.Messages)
 	params := map[string]any{"ephemeral": true, "approvalPolicy": "never", "sandbox": "read-only"}
 	model := h.Model
@@ -67,7 +75,9 @@ func (h *Harness) Complete(ctx context.Context, request domain.Request, emit fun
 	if instructions != "" {
 		params["developerInstructions"] = instructions
 	}
+	endSession := timing.Begin("session_creation")
 	data, err := c.call("thread/start", params, nil)
+	endSession()
 	if err != nil {
 		return result, err
 	}
@@ -154,6 +164,7 @@ func (h *Harness) Complete(ctx context.Context, request domain.Request, emit fun
 	if request.ReasoningEffort != "" {
 		turn["effort"] = request.ReasoningEffort
 	}
+	timing.Submitted()
 	if _, err := c.call("turn/start", turn, handle); err != nil {
 		return result, err
 	}

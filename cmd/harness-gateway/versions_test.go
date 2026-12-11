@@ -28,6 +28,10 @@ func TestMain(tests *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if os.Getenv("HARNESS_GATEWAY_STARTUP_TEST") == "1" && len(os.Args) > 1 && os.Args[1] == "--listen" {
+		main()
+		os.Exit(0)
+	}
 	if mode := os.Getenv("HARNESS_GATEWAY_VERSION_TEST"); mode != "" {
 		bundled := len(os.Args) == 3 && os.Args[1] == "--no-auto-update" && os.Args[2] == "--version"
 		if !bundled && (len(os.Args) != 2 || os.Args[1] != "--version") {
@@ -63,6 +67,17 @@ func TestMain(tests *testing.M) {
 			fmt.Println("unexpected output")
 		case "oversized":
 			fmt.Print(strings.Repeat("x", maxVersionOutput+1024))
+		case "delayed":
+			release := os.Getenv("HARNESS_GATEWAY_VERSION_RELEASE")
+			for {
+				if _, err := os.Stat(release); err == nil {
+					break
+				} else if !errors.Is(err, os.ErrNotExist) {
+					os.Exit(15)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			fmt.Println("codex-cli 1.2.3")
 		case "hang":
 			time.Sleep(time.Minute)
 		case "child", "pipe-child":
